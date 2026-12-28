@@ -94,6 +94,10 @@ export async function bootstrapStore() {
   notify();
 }
 
+export async function refreshStorefront() {
+  return bootstrapStore();
+}
+
 export async function mergeServerCartOnLogin() {
   if (!state.user) return;
   try {

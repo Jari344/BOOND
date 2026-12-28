@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { config } from './config.mjs';
-import { db, seedDatabase, getSetting, setSetting, getAllSettings, formatProduct } from './db.mjs';
+import { db, seedDatabase, getSetting, setSetting, getAllSettings, formatProduct, recordStockMovement } from './db.mjs';
 import {
   hashPassword, verifyPassword, createSession, destroySession,
   getSessionUser, buildSessionCookie, clearSessionCookie, checkRateLimit,
@@ -100,13 +100,228 @@ function getClientIp(req) {
 function fetchProductBySlug(slug, includeInactive = false) {
   const row = db.prepare(`
     SELECT p.*, c.name AS category_name, c.slug AS category_slug,
+           (SELECT COUNT(*) FROM order_items oi WHERE oi.product_id = p.id) AS order_count,
            (SELECT AVG(rating) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS rating_avg,
            (SELECT COUNT(*) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS review_count
     FROM products p
     LEFT JOIN categories c ON c.id = p.category_id
-    WHERE p.slug = ? ${includeInactive ? '' : 'AND p.is_active = 1'}
+    WHERE p.slug = ? ${includeInactive ? '' : 'AND p.is_active = 1 AND p.is_archived = 0'}
   `).get(slug);
   return formatProduct(row);
+}
+
+function fetchProductById(id) {
+  const row = db.prepare(`
+    SELECT p.*, c.name AS category_name, c.slug AS category_slug,
+           (SELECT COUNT(*) FROM order_items oi WHERE oi.product_id = p.id) AS order_count,
+           (SELECT AVG(rating) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS rating_avg,
+           (SELECT COUNT(*) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS review_count
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    WHERE p.id = ?
+  `).get(id);
+  return formatProduct(row);
+}
+
+function generateUniqueSlug(input, excludeId = null) {
+  const base = slugify(input || 'boond-edition');
+  let candidate = base;
+  let counter = 2;
+  while (true) {
+    const row = excludeId
+      ? db.prepare('SELECT id FROM products WHERE slug = ? AND id != ?').get(candidate, excludeId)
+      : db.prepare('SELECT id FROM products WHERE slug = ?').get(candidate);
+    if (!row) return candidate;
+    candidate = `${base}-${counter++}`;
+  }
+}
+
+function generateUniqueSku(name) {
+  const prefix = String(name || 'BND').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3) || 'BND';
+  for (let i = 0; i < 20; i++) {
+    const candidate = `BND-${prefix}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    if (!db.prepare('SELECT id FROM products WHERE UPPER(sku) = ?').get(candidate)) return candidate;
+  }
+  return `BND-${Date.now().toString(36).toUpperCase()}`;
+}
+
+function parseGalleryAndPrimary(imageUrlRaw, galleryRaw, fallbackImg = '/assets/brand/product-collection.webp') {
+  const list = Array.isArray(galleryRaw)
+    ? galleryRaw.map((u) => String(u || '').trim()).filter((u) => isValidUrlOrPath(u))
+    : [];
+  const unique = [];
+  for (const u of list) {
+    if (!unique.includes(u)) unique.push(u);
+  }
+  const cleanPrimary = typeof imageUrlRaw === 'string' && isValidUrlOrPath(imageUrlRaw.trim()) ? imageUrlRaw.trim() : '';
+  const primary = cleanPrimary || unique[0] || fallbackImg;
+  const finalGallery = [primary, ...unique.filter((u) => u !== primary)];
+  return { primary, gallery: finalGallery };
+}
+
+function validateAndNormalizeProduct(body, existing = null) {
+  const errors = {};
+  const isEdit = Boolean(existing);
+
+  const name = body.name !== undefined ? cleanStr(body.name, 120) : (existing?.name || '');
+  if (!name || name.length < 2) errors.name = 'Product name must be at least 2 characters.';
+
+  const slugInput = body.slug !== undefined ? String(body.slug || '').trim() : (existing?.slug || '');
+  const slug = slugInput
+    ? slugify(slugInput)
+    : generateUniqueSlug(name, existing?.id || null);
+
+  if (slugInput) {
+    const slugConflict = isEdit
+      ? db.prepare('SELECT id FROM products WHERE slug = ? AND id != ?').get(slug, existing.id)
+      : db.prepare('SELECT id FROM products WHERE slug = ?').get(slug);
+    if (slugConflict) errors.slug = `Slug "${slug}" is already used by another product.`;
+  }
+
+  const skuInput = body.sku !== undefined ? cleanStr(body.sku, 40).toUpperCase() : (existing?.sku || '');
+  const sku = skuInput || generateUniqueSku(name);
+  const skuConflict = isEdit
+    ? db.prepare('SELECT id FROM products WHERE UPPER(sku) = ? AND id != ?').get(sku, existing.id)
+    : db.prepare('SELECT id FROM products WHERE UPPER(sku) = ?').get(sku);
+  if (skuConflict) errors.sku = `SKU "${sku}" is already used by another product.`;
+
+  const shortDesc = body.short_description !== undefined ? cleanStr(body.short_description, 300) : (existing?.short_description || '');
+  if (!shortDesc) errors.short_description = 'Short description is required.';
+
+  const description = body.description !== undefined ? cleanMultiline(body.description, 4000) : (existing?.description || shortDesc);
+
+  const rawPrice = body.price_inr !== undefined ? Number(body.price_inr) : Number(existing?.price_inr);
+  if (!Number.isFinite(rawPrice) || rawPrice < 0) errors.price_inr = 'Enter a valid non-negative price (INR).';
+  const priceInr = Number.isFinite(rawPrice) && rawPrice >= 0 ? Math.round(rawPrice * 100) / 100 : 0;
+
+  let compareAt = body.compare_at_price_inr !== undefined && body.compare_at_price_inr !== '' && body.compare_at_price_inr !== null
+    ? Number(body.compare_at_price_inr)
+    : Number(existing?.compare_at_price_inr || 0);
+  if (!Number.isFinite(compareAt) || compareAt < 0) {
+    errors.compare_at_price_inr = 'Original price must be 0 or higher.';
+    compareAt = 0;
+  }
+  compareAt = Math.round(compareAt * 100) / 100;
+
+  let discountPct = body.discount_percent !== undefined && body.discount_percent !== '' && body.discount_percent !== null
+    ? Number(body.discount_percent)
+    : null;
+  if (discountPct !== null && (!Number.isFinite(discountPct) || discountPct < 0 || discountPct > 99)) {
+    errors.discount_percent = 'Discount percentage must be between 0 and 99.';
+    discountPct = 0;
+  }
+  // Keep original price & discount_percent consistent
+  if (discountPct === null) {
+    discountPct = compareAt > priceInr && compareAt > 0
+      ? Math.round(((compareAt - priceInr) / compareAt) * 1000) / 10
+      : 0;
+  } else if (discountPct > 0 && compareAt <= priceInr && priceInr > 0) {
+    compareAt = Math.round((priceInr / (1 - discountPct / 100)) * 100) / 100;
+  } else if (discountPct === 0 && compareAt > priceInr && body.discount_percent !== undefined) {
+    discountPct = Math.round(((compareAt - priceInr) / compareAt) * 1000) / 10;
+  }
+
+  const rawStock = body.stock !== undefined ? Number(body.stock) : Number(existing?.stock ?? 0);
+  if (!Number.isFinite(rawStock) || rawStock < 0 || !Number.isInteger(rawStock)) {
+    errors.stock = 'Stock quantity must be a whole number (0 or higher).';
+  }
+  const stock = Number.isFinite(rawStock) ? Math.max(0, Math.floor(rawStock)) : 0;
+
+  const rawLow = body.low_stock_threshold !== undefined ? Number(body.low_stock_threshold) : Number(existing?.low_stock_threshold ?? 15);
+  if (!Number.isFinite(rawLow) || rawLow < 0) errors.low_stock_threshold = 'Low-stock threshold must be 0 or higher.';
+  const lowStock = Number.isFinite(rawLow) ? Math.max(0, Math.floor(rawLow)) : 15;
+
+  const rawSheets = body.sheet_count !== undefined ? Number(body.sheet_count) : Number(existing?.sheet_count ?? 50);
+  if (!Number.isFinite(rawSheets) || rawSheets < 1) errors.sheet_count = 'Quantity per package must be at least 1.';
+  const sheetCount = Number.isFinite(rawSheets) ? Math.max(1, Math.floor(rawSheets)) : 50;
+
+  const rawWeight = body.weight_grams !== undefined && body.weight_grams !== '' ? Number(body.weight_grams) : Number(existing?.weight_grams ?? 22);
+  const weightGrams = Number.isFinite(rawWeight) && rawWeight >= 0 ? Math.round(rawWeight * 100) / 100 : 22;
+
+  let categoryId = existing?.category_id ?? null;
+  if (body.category_id !== undefined) {
+    if (body.category_id === '' || body.category_id === null || body.category_id === 0) {
+      categoryId = null;
+    } else {
+      const parsedCat = toPositiveInt(body.category_id, 0);
+      const existsCat = parsedCat ? db.prepare('SELECT id FROM categories WHERE id = ?').get(parsedCat) : null;
+      if (!existsCat) errors.category_id = 'Selected category does not exist.';
+      else categoryId = existsCat.id;
+    }
+  }
+
+  const { primary: imageUrl, gallery } = parseGalleryAndPrimary(
+    body.image_url !== undefined ? body.image_url : existing?.image_url,
+    body.gallery !== undefined ? body.gallery : safeJsonParse(existing?.gallery_json, []),
+    existing?.image_url || '/assets/brand/product-collection.webp'
+  );
+
+  let cutoutUrl = existing?.cutout_url || '';
+  if (body.cutout_url !== undefined) {
+    const cu = String(body.cutout_url || '').trim();
+    if (cu === '') cutoutUrl = '';
+    else if (isValidUrlOrPath(cu)) cutoutUrl = cu;
+    else errors.cutout_url = 'Cutout image must be a valid path or URL.';
+  }
+
+  const variants = body.variants !== undefined
+    ? (Array.isArray(body.variants)
+        ? body.variants
+            .filter((v) => v && String(v.label || '').trim())
+            .map((v) => ({
+              label: cleanStr(String(v.label), 80),
+              price_inr: Number.isFinite(Number(v.price_inr)) && Number(v.price_inr) >= 0 ? Math.round(Number(v.price_inr) * 100) / 100 : priceInr,
+            }))
+        : [])
+    : safeJsonParse(existing?.variants_json, []);
+  const finalVariants = variants.length ? variants : [{ label: `Single Pack (${sheetCount} Sheets)`, price_inr: priceInr }];
+
+  const specs = body.specifications !== undefined
+    ? (Array.isArray(body.specifications)
+        ? body.specifications
+            .filter((s) => s && String(s.label || '').trim() && String(s.value || '').trim())
+            .map((s) => ({ label: cleanStr(String(s.label), 60), value: cleanStr(String(s.value), 180) }))
+        : [])
+    : safeJsonParse(existing?.specifications_json, []);
+
+  const isArchived = body.is_archived !== undefined ? (body.is_archived ? 1 : 0) : (existing?.is_archived ? 1 : 0);
+  const isActive = isArchived ? 0 : (body.is_active !== undefined ? (body.is_active ? 1 : 0) : (existing ? (existing.is_active ? 1 : 0) : 1));
+  const isFeatured = body.is_featured !== undefined ? (body.is_featured ? 1 : 0) : (existing?.is_featured ? 1 : 0);
+
+  return {
+    errors,
+    data: {
+      name,
+      slug,
+      category_id: categoryId,
+      sku,
+      shape_style: body.shape_style !== undefined ? cleanStr(body.shape_style, 80) : (existing?.shape_style || ''),
+      tagline: body.tagline !== undefined ? cleanStr(body.tagline, 140) : (existing?.tagline || ''),
+      short_description: shortDesc,
+      description: description || shortDesc,
+      price_inr: priceInr,
+      compare_at_price_inr: compareAt,
+      discount_percent: Math.round(discountPct * 10) / 10,
+      stock,
+      low_stock_threshold: lowStock,
+      sheet_count: sheetCount,
+      weight_grams: weightGrams,
+      dimensions: body.dimensions !== undefined ? cleanStr(body.dimensions, 80) : (existing?.dimensions || ''),
+      packaging_info: body.packaging_info !== undefined ? cleanMultiline(body.packaging_info, 500) : (existing?.packaging_info || ''),
+      usage_notes: body.usage_notes !== undefined ? cleanMultiline(body.usage_notes, 500) : (existing?.usage_notes || ''),
+      specifications_json: JSON.stringify(specs),
+      variants_json: JSON.stringify(finalVariants),
+      image_url: imageUrl,
+      cutout_url: cutoutUrl,
+      gallery_json: JSON.stringify(gallery),
+      accent_color: body.accent_color !== undefined ? cleanStr(body.accent_color, 20) || '#168BD2' : (existing?.accent_color || '#168BD2'),
+      seo_title: body.seo_title !== undefined ? cleanStr(body.seo_title, 160) : (existing?.seo_title || ''),
+      seo_description: body.seo_description !== undefined ? cleanStr(body.seo_description, 320) : (existing?.seo_description || ''),
+      is_featured: isFeatured,
+      is_active: isActive,
+      is_archived: isArchived,
+    },
+  };
 }
 
 function resolveItemPrice(product, variantLabel) {
@@ -174,7 +389,7 @@ function quoteCartServerSide(itemsInput, couponCode = '') {
     const qty = toPositiveInt(raw.quantity, 0, 50);
     if (!productId || qty <= 0) continue;
 
-    const row = db.prepare('SELECT * FROM products WHERE id = ? AND is_active = 1').get(productId);
+    const row = db.prepare('SELECT * FROM products WHERE id = ? AND is_active = 1 AND is_archived = 0').get(productId);
     if (!row) {
       errors.push(`A product in your cart is no longer available.`);
       continue;
@@ -259,11 +474,21 @@ function parseMultipartUpload(buffer, contentType) {
   const parts = buffer.toString('latin1').split(boundary);
   for (const part of parts) {
     if (!part.includes('Content-Disposition:') || !part.includes('filename=')) continue;
-    const headerEnd = part.indexOf('\r\n\r\n');
+    const fnMatch = part.match(/filename="([^"]*)"/i);
+    if (fnMatch && !fnMatch[1].trim()) continue;
+    let headerEnd = part.indexOf('\r\n\r\n');
+    let sepLen = 4;
+    if (headerEnd < 0) {
+      headerEnd = part.indexOf('\n\n');
+      sepLen = 2;
+    }
     if (headerEnd < 0) continue;
-    const bodyLatin1 = part.slice(headerEnd + 4);
-    const trimmed = bodyLatin1.endsWith('\r\n') ? bodyLatin1.slice(0, -2) : bodyLatin1;
-    return Buffer.from(trimmed, 'latin1');
+    const bodyLatin1 = part.slice(headerEnd + sepLen);
+    const trimmed = bodyLatin1.endsWith('\r\n')
+      ? bodyLatin1.slice(0, -2)
+      : (bodyLatin1.endsWith('\n') ? bodyLatin1.slice(0, -1) : bodyLatin1);
+    const buf = Buffer.from(trimmed, 'latin1');
+    if (buf.length > 0) return buf;
   }
   return null;
 }
@@ -307,20 +532,20 @@ function getPublicSettings() {
 function listProducts({ category = '', search = '', featured = false, sort = 'featured', includeInactive = false } = {}) {
   const where = [];
   const params = [];
-  if (!includeInactive) where.push('p.is_active = 1');
+  if (!includeInactive) where.push('p.is_active = 1 AND p.is_archived = 0');
   if (category) {
     where.push('c.slug = ?');
     params.push(category);
   }
   if (featured) where.push('p.is_featured = 1');
   if (search) {
-    where.push('(p.name LIKE ? OR p.short_description LIKE ? OR p.shape_style LIKE ? OR p.sku LIKE ?)');
+    where.push('(p.name LIKE ? OR p.short_description LIKE ? OR p.shape_style LIKE ? OR p.tagline LIKE ? OR p.sku LIKE ?)');
     const like = `%${search}%`;
-    params.push(like, like, like, like);
+    params.push(like, like, like, like, like);
   }
 
   const orderMap = {
-    featured: 'p.is_featured DESC, p.id ASC',
+    featured: 'p.is_archived ASC, p.is_featured DESC, p.id ASC',
     price_asc: 'p.price_inr ASC, p.id ASC',
     price_desc: 'p.price_inr DESC, p.id ASC',
     newest: 'p.created_at DESC, p.id DESC',
@@ -329,6 +554,7 @@ function listProducts({ category = '', search = '', featured = false, sort = 'fe
   const orderBy = orderMap[sort] || orderMap.featured;
   const sql = `
     SELECT p.*, c.name AS category_name, c.slug AS category_slug,
+           (SELECT COUNT(*) FROM order_items oi WHERE oi.product_id = p.id) AS order_count,
            (SELECT AVG(rating) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS rating_avg,
            (SELECT COUNT(*) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS review_count
     FROM products p
@@ -596,12 +822,19 @@ async function handleApi(req, res, url) {
     db.exec('BEGIN IMMEDIATE');
     try {
       // Re-check stock atomically inside transaction
+      const pendingMovements = [];
       for (const item of quote.items) {
-        const cur = db.prepare('SELECT stock, name FROM products WHERE id = ? AND is_active = 1').get(item.product_id);
+        const cur = db.prepare('SELECT stock, name FROM products WHERE id = ? AND is_active = 1 AND is_archived = 0').get(item.product_id);
         if (!cur || cur.stock < item.quantity) {
           throw Object.assign(new Error(`Insufficient stock for ${item.name}. Available: ${cur ? cur.stock : 0}`), { status: 409 });
         }
-        db.prepare('UPDATE products SET stock = stock - ?, updated_at = datetime(\'now\') WHERE id = ?').run(item.quantity, item.product_id);
+        db.prepare("UPDATE products SET stock = stock - ?, updated_at = datetime('now') WHERE id = ?").run(item.quantity, item.product_id);
+        pendingMovements.push({
+          productId: item.product_id,
+          delta: -item.quantity,
+          previousStock: cur.stock,
+          newStock: cur.stock - item.quantity,
+        });
       }
 
       if (quote.coupon) {
@@ -654,6 +887,15 @@ async function handleApi(req, res, url) {
       `);
       for (const item of quote.items) {
         insItem.run(createdOrderId, item.product_id, item.name, item.variant_label, item.unit_price_inr, item.quantity, item.line_total_inr, item.image_url);
+      }
+      for (const mv of pendingMovements) {
+        recordStockMovement({
+          ...mv,
+          reason: 'order_sale',
+          note: `Deducted for order ${orderNumber}`,
+          referenceOrder: orderNumber,
+          changedBy: currentUser?.id || null,
+        });
       }
 
       db.prepare('INSERT INTO order_status_history (order_id, status, note, changed_by) VALUES (?, ?, ?, ?)').run(
@@ -978,7 +1220,7 @@ async function handleApi(req, res, url) {
     if (method === 'GET' && pathname === '/api/admin/dashboard') {
       const totalSales = Number(db.prepare("SELECT COALESCE(SUM(total_inr), 0) AS s FROM orders WHERE order_status NOT IN ('Cancelled', 'Refunded')").get().s);
       const totalOrders = Number(db.prepare('SELECT COUNT(*) AS c FROM orders').get().c);
-      const totalProducts = Number(db.prepare('SELECT COUNT(*) AS c FROM products').get().c);
+      const totalProducts = Number(db.prepare('SELECT COUNT(*) AS c FROM products WHERE is_archived = 0').get().c);
       const totalCustomers = Number(db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'customer'").get().c);
       const pendingOrders = Number(db.prepare("SELECT COUNT(*) AS c FROM orders WHERE order_status = 'Pending'").get().c);
       const unreadMessages = Number(db.prepare("SELECT COUNT(*) AS c FROM contact_messages WHERE status = 'New'").get().c);
@@ -988,7 +1230,7 @@ async function handleApi(req, res, url) {
       const supplierCount = Number(db.prepare("SELECT COUNT(*) AS c FROM suppliers WHERE status = 'Active'").get().c);
       const totalExpenses = Number(db.prepare('SELECT COALESCE(SUM(amount_inr), 0) AS s FROM expenses').get().s);
       const totalRefunded = Number(db.prepare("SELECT COALESCE(SUM(total_inr), 0) AS s FROM orders WHERE order_status = 'Refunded'").get().s);
-      const lowStockProducts = db.prepare('SELECT id, name, sku, stock, low_stock_threshold, image_url FROM products WHERE stock <= low_stock_threshold ORDER BY stock ASC').all();
+      const lowStockProducts = db.prepare('SELECT id, name, sku, stock, low_stock_threshold, image_url FROM products WHERE is_archived = 0 AND stock <= low_stock_threshold ORDER BY stock ASC').all();
       const recentOrders = db.prepare('SELECT id, order_number, customer_name, customer_email, total_inr, payment_method, payment_status, order_status, courier_name, tracking_number, created_at FROM orders ORDER BY id DESC LIMIT 8').all();
 
       // Build last 14 days revenue series
@@ -1088,58 +1330,150 @@ async function handleApi(req, res, url) {
       return sendJson(res, 201, { url: `/uploads/${filename}`, filename, mime: detected.mime });
     }
 
-    // Admin Products CRUD
+    // Admin Products CRUD (Full field support, strict validation, safe archiving & stock history)
     if (method === 'GET' && pathname === '/api/admin/products') {
       return sendJson(res, 200, { products: listProducts({ includeInactive: true, sort: 'featured' }) });
     }
     if (method === 'POST' && pathname === '/api/admin/products') {
       const body = await readJson(req);
-      const name = cleanStr(body.name, 120);
-      if (!name) return sendError(res, 400, 'Product name is required.');
-      const slug = slugify(body.slug || name);
-      const sku = cleanStr(body.sku || `BND-${crypto.randomBytes(3).toString('hex').toUpperCase()}`, 40).toUpperCase();
-      const shortDesc = cleanStr(body.short_description, 300);
-      const desc = cleanMultiline(body.description || shortDesc, 3000);
-      const priceInr = toMoney(body.price_inr, -1);
-      if (!shortDesc || priceInr < 0) return sendError(res, 400, 'Short description and valid price are required.');
-      const compareAt = toMoney(body.compare_at_price_inr, 0);
-      const stock = toPositiveInt(body.stock, 0, 1000000);
-      const lowStock = toPositiveInt(body.low_stock_threshold, 15, 10000);
-      const sheetCount = toPositiveInt(body.sheet_count, 50, 1000);
-      const categoryId = body.category_id ? toPositiveInt(body.category_id, null) : null;
-      const imageUrl = isValidUrlOrPath(body.image_url) ? body.image_url.trim() : '/assets/brand/product-collection.webp';
-      const variants = Array.isArray(body.variants) && body.variants.length
-        ? body.variants.filter((v) => v && v.label).map((v) => ({ label: cleanStr(v.label, 80), price_inr: toMoney(v.price_inr, priceInr) }))
-        : [{ label: `Single Pack (${sheetCount} Sheets)`, price_inr: priceInr }];
-      const specs = Array.isArray(body.specifications) ? body.specifications.filter((s) => s && s.label && s.value).map((s) => ({ label: cleanStr(s.label, 60), value: cleanStr(s.value, 140) })) : [];
-      const gallery = Array.isArray(body.gallery) && body.gallery.length ? body.gallery.filter(isValidUrlOrPath) : [imageUrl];
+      const { errors, data } = validateAndNormalizeProduct(body, null);
+      if (Object.keys(errors).length > 0) {
+        const firstMsg = Object.values(errors)[0];
+        return sendError(res, 400, firstMsg, { fields: errors });
+      }
 
+      let createdId;
+      db.exec('BEGIN IMMEDIATE');
       try {
         const r = db.prepare(`
           INSERT INTO products (
-            name, slug, category_id, sku, shape_style, short_description, description,
-            price_inr, compare_at_price_inr, stock, low_stock_threshold, sheet_count,
+            name, slug, category_id, sku, shape_style, tagline, short_description, description,
+            price_inr, compare_at_price_inr, discount_percent, stock, low_stock_threshold, sheet_count,
             weight_grams, dimensions, packaging_info, usage_notes,
             specifications_json, variants_json, image_url, cutout_url, gallery_json,
-            accent_color, is_featured, is_active
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            accent_color, seo_title, seo_description, is_featured, is_active, is_archived
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
-          name, slug, categoryId, sku, cleanStr(body.shape_style || '', 80), shortDesc, desc,
-          priceInr, compareAt, stock, lowStock, sheetCount,
-          toMoney(body.weight_grams, 22), cleanStr(body.dimensions || '', 80),
-          cleanMultiline(body.packaging_info || '', 400), cleanMultiline(body.usage_notes || '', 400),
-          JSON.stringify(specs), JSON.stringify(variants), imageUrl, isValidUrlOrPath(body.cutout_url) ? body.cutout_url : '',
-          JSON.stringify(gallery), cleanStr(body.accent_color || '#168BD2', 20),
-          body.is_featured ? 1 : 0, body.is_active === false ? 0 : 1
+          data.name, data.slug, data.category_id, data.sku, data.shape_style, data.tagline,
+          data.short_description, data.description, data.price_inr, data.compare_at_price_inr,
+          data.discount_percent, data.stock, data.low_stock_threshold, data.sheet_count,
+          data.weight_grams, data.dimensions, data.packaging_info, data.usage_notes,
+          data.specifications_json, data.variants_json, data.image_url, data.cutout_url,
+          data.gallery_json, data.accent_color, data.seo_title, data.seo_description,
+          data.is_featured, data.is_active, data.is_archived
         );
-        const created = db.prepare('SELECT slug FROM products WHERE id = ?').get(r.lastInsertRowid);
-        return sendJson(res, 201, { product: fetchProductBySlug(created.slug, true) });
+        createdId = Number(r.lastInsertRowid);
+        recordStockMovement({
+          productId: createdId,
+          delta: data.stock,
+          previousStock: 0,
+          newStock: data.stock,
+          reason: 'initial_stock',
+          note: 'Opening stock when product was created',
+          changedBy: currentUser.id,
+        });
+        db.exec('COMMIT');
       } catch (e) {
+        db.exec('ROLLBACK');
         if (String(e.message).includes('UNIQUE')) {
           return sendError(res, 409, 'A product with that slug or SKU already exists.');
         }
         throw e;
       }
+      return sendJson(res, 201, { product: fetchProductById(createdId) });
+    }
+
+    const adminProdStockMovMatch = pathname.match(/^\/api\/admin\/products\/(\d+)\/stock-movements$/);
+    if (method === 'GET' && adminProdStockMovMatch) {
+      const id = Number(adminProdStockMovMatch[1]);
+      const product = fetchProductById(id);
+      if (!product) return sendError(res, 404, 'Product not found.');
+      const movements = db.prepare(`
+        SELECT sm.*, u.name AS changed_by_name, u.email AS changed_by_email
+        FROM stock_movements sm
+        LEFT JOIN users u ON u.id = sm.changed_by
+        WHERE sm.product_id = ?
+        ORDER BY sm.id DESC
+        LIMIT 100
+      `).all(id);
+      return sendJson(res, 200, { product, movements });
+    }
+
+    const adminProdStockMatch = pathname.match(/^\/api\/admin\/products\/(\d+)\/stock$/);
+    if (method === 'POST' && adminProdStockMatch) {
+      const id = Number(adminProdStockMatch[1]);
+      const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+      if (!existing) return sendError(res, 404, 'Product not found.');
+      const body = await readJson(req);
+      const mode = String(body.mode || 'set');
+      const note = cleanStr(body.note || '', 260);
+      const prevStock = Number(existing.stock);
+      let nextStock = prevStock;
+      let reason = 'adjustment';
+
+      if (mode === 'out_of_stock') {
+        nextStock = 0;
+        reason = 'marked_out_of_stock';
+      } else if (mode === 'restock') {
+        const amt = Number(body.quantity);
+        if (!Number.isInteger(amt) || amt <= 0) return sendError(res, 400, 'Restock quantity must be a positive whole number.');
+        nextStock = prevStock + amt;
+        reason = 'restock';
+      } else if (mode === 'adjust') {
+        const delta = Number(body.delta);
+        if (!Number.isInteger(delta) || delta === 0) return sendError(res, 400, 'Adjustment must be a non-zero whole number.');
+        nextStock = Math.max(0, prevStock + delta);
+        reason = delta > 0 ? 'restock' : 'manual_deduction';
+      } else {
+        const exact = Number(body.stock);
+        if (!Number.isInteger(exact) || exact < 0) return sendError(res, 400, 'Stock quantity must be a whole number (0 or higher).');
+        nextStock = exact;
+        reason = 'stock_set';
+      }
+
+      const nextLow = body.low_stock_threshold !== undefined && body.low_stock_threshold !== ''
+        ? Math.max(0, Math.floor(Number(body.low_stock_threshold)))
+        : existing.low_stock_threshold;
+      if (!Number.isFinite(nextLow) || nextLow < 0) {
+        return sendError(res, 400, 'Low-stock threshold must be 0 or higher.');
+      }
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare("UPDATE products SET stock = ?, low_stock_threshold = ?, updated_at = datetime('now') WHERE id = ?")
+          .run(nextStock, nextLow, id);
+        if (nextStock !== prevStock || mode === 'out_of_stock') {
+          recordStockMovement({
+            productId: id,
+            delta: nextStock - prevStock,
+            previousStock: prevStock,
+            newStock: nextStock,
+            reason,
+            note: note || (mode === 'out_of_stock' ? 'Marked out of stock by admin' : `Stock updated via ${mode}`),
+            changedBy: currentUser.id,
+          });
+        }
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+
+      const movements = db.prepare(`
+        SELECT sm.*, u.name AS changed_by_name
+        FROM stock_movements sm LEFT JOIN users u ON u.id = sm.changed_by
+        WHERE sm.product_id = ? ORDER BY sm.id DESC LIMIT 50
+      `).all(id);
+      return sendJson(res, 200, { product: fetchProductById(id), movements });
+    }
+
+    const adminProdRestoreMatch = pathname.match(/^\/api\/admin\/products\/(\d+)\/restore$/);
+    if (method === 'POST' && adminProdRestoreMatch) {
+      const id = Number(adminProdRestoreMatch[1]);
+      const existing = db.prepare('SELECT id FROM products WHERE id = ?').get(id);
+      if (!existing) return sendError(res, 404, 'Product not found.');
+      db.prepare("UPDATE products SET is_archived = 0, is_active = 1, updated_at = datetime('now') WHERE id = ?").run(id);
+      return sendJson(res, 200, { product: fetchProductById(id) });
     }
 
     const adminProdMatch = pathname.match(/^\/api\/admin\/products\/(\d+)$/);
@@ -1148,57 +1482,87 @@ async function handleApi(req, res, url) {
       const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
       if (!existing) return sendError(res, 404, 'Product not found.');
 
+      if (method === 'GET') {
+        const movements = db.prepare(`
+          SELECT sm.*, u.name AS changed_by_name
+          FROM stock_movements sm LEFT JOIN users u ON u.id = sm.changed_by
+          WHERE sm.product_id = ? ORDER BY sm.id DESC LIMIT 30
+        `).all(id);
+        return sendJson(res, 200, { product: fetchProductById(id), stock_movements: movements });
+      }
+
       if (method === 'PUT') {
         const body = await readJson(req);
-        const name = cleanStr(body.name ?? existing.name, 120);
-        const slug = slugify(body.slug ?? existing.slug);
-        const sku = cleanStr(body.sku ?? existing.sku, 40).toUpperCase();
-        const priceInr = body.price_inr !== undefined ? toMoney(body.price_inr, existing.price_inr) : existing.price_inr;
-        const compareAt = body.compare_at_price_inr !== undefined ? toMoney(body.compare_at_price_inr, 0) : existing.compare_at_price_inr;
-        const stock = body.stock !== undefined ? toPositiveInt(body.stock, existing.stock, 1000000) : existing.stock;
-        const lowStock = body.low_stock_threshold !== undefined ? toPositiveInt(body.low_stock_threshold, 15, 10000) : existing.low_stock_threshold;
-        const sheetCount = body.sheet_count !== undefined ? toPositiveInt(body.sheet_count, 50, 1000) : existing.sheet_count;
-        const catId = body.category_id !== undefined ? (body.category_id ? toPositiveInt(body.category_id, null) : null) : existing.category_id;
-        const imageUrl = body.image_url !== undefined && isValidUrlOrPath(body.image_url) ? body.image_url.trim() : existing.image_url;
-        const galleryJson = Array.isArray(body.gallery) ? JSON.stringify(body.gallery.filter(isValidUrlOrPath)) : existing.gallery_json;
-        const variantsJson = Array.isArray(body.variants) ? JSON.stringify(body.variants.filter((v) => v && v.label).map((v) => ({ label: cleanStr(v.label, 80), price_inr: toMoney(v.price_inr, priceInr) }))) : existing.variants_json;
-        const specsJson = Array.isArray(body.specifications) ? JSON.stringify(body.specifications.filter((s) => s && s.label && s.value).map((s) => ({ label: cleanStr(s.label, 60), value: cleanStr(s.value, 140) }))) : existing.specifications_json;
+        const { errors, data } = validateAndNormalizeProduct(body, existing);
+        if (Object.keys(errors).length > 0) {
+          const firstMsg = Object.values(errors)[0];
+          return sendError(res, 400, firstMsg, { fields: errors });
+        }
 
+        const prevStock = Number(existing.stock);
+        db.exec('BEGIN IMMEDIATE');
         try {
           db.prepare(`
             UPDATE products SET
-              name = ?, slug = ?, category_id = ?, sku = ?, shape_style = ?,
+              name = ?, slug = ?, category_id = ?, sku = ?, shape_style = ?, tagline = ?,
               short_description = ?, description = ?, price_inr = ?, compare_at_price_inr = ?,
-              stock = ?, low_stock_threshold = ?, sheet_count = ?, weight_grams = ?,
+              discount_percent = ?, stock = ?, low_stock_threshold = ?, sheet_count = ?, weight_grams = ?,
               dimensions = ?, packaging_info = ?, usage_notes = ?,
-              specifications_json = ?, variants_json = ?, image_url = ?, gallery_json = ?,
-              accent_color = ?, is_featured = ?, is_active = ?, updated_at = datetime('now')
+              specifications_json = ?, variants_json = ?, image_url = ?, cutout_url = ?, gallery_json = ?,
+              accent_color = ?, seo_title = ?, seo_description = ?,
+              is_featured = ?, is_active = ?, is_archived = ?, updated_at = datetime('now')
             WHERE id = ?
           `).run(
-            name, slug, catId, sku, cleanStr(body.shape_style ?? existing.shape_style, 80),
-            cleanStr(body.short_description ?? existing.short_description, 300),
-            cleanMultiline(body.description ?? existing.description, 3000),
-            priceInr, compareAt, stock, lowStock, sheetCount,
-            body.weight_grams !== undefined ? toMoney(body.weight_grams, 22) : existing.weight_grams,
-            cleanStr(body.dimensions ?? existing.dimensions, 80),
-            cleanMultiline(body.packaging_info ?? existing.packaging_info, 400),
-            cleanMultiline(body.usage_notes ?? existing.usage_notes, 400),
-            specsJson, variantsJson, imageUrl, galleryJson,
-            cleanStr(body.accent_color ?? existing.accent_color, 20),
-            body.is_featured !== undefined ? (body.is_featured ? 1 : 0) : existing.is_featured,
-            body.is_active !== undefined ? (body.is_active ? 1 : 0) : existing.is_active,
+            data.name, data.slug, data.category_id, data.sku, data.shape_style, data.tagline,
+            data.short_description, data.description, data.price_inr, data.compare_at_price_inr,
+            data.discount_percent, data.stock, data.low_stock_threshold, data.sheet_count, data.weight_grams,
+            data.dimensions, data.packaging_info, data.usage_notes,
+            data.specifications_json, data.variants_json, data.image_url, data.cutout_url, data.gallery_json,
+            data.accent_color, data.seo_title, data.seo_description,
+            data.is_featured, data.is_active, data.is_archived,
             id
           );
-          return sendJson(res, 200, { product: fetchProductBySlug(slug, true) });
+          if (data.stock !== prevStock) {
+            recordStockMovement({
+              productId: id,
+              delta: data.stock - prevStock,
+              previousStock: prevStock,
+              newStock: data.stock,
+              reason: data.stock > prevStock ? 'restock' : 'adjustment',
+              note: cleanStr(body.stock_note || 'Stock updated from Edit Product', 240),
+              changedBy: currentUser.id,
+            });
+          }
+          db.exec('COMMIT');
         } catch (e) {
-          if (String(e.message).includes('UNIQUE')) return sendError(res, 409, 'Another product already uses that slug or SKU.');
+          db.exec('ROLLBACK');
+          if (String(e.message).includes('UNIQUE')) {
+            return sendError(res, 409, 'Another product already uses that slug or SKU.');
+          }
           throw e;
         }
+        return sendJson(res, 200, { product: fetchProductById(id) });
       }
 
       if (method === 'DELETE') {
+        const orderCount = Number(db.prepare('SELECT COUNT(*) AS c FROM order_items WHERE product_id = ?').get(id).c);
+        const mode = String(searchParams.get('mode') || '').toLowerCase();
+
+        // Always archive when order history references this product (or when explicitly requested)
+        if (mode === 'archive' || orderCount > 0) {
+          db.prepare("UPDATE products SET is_archived = 1, is_active = 0, is_featured = 0, updated_at = datetime('now') WHERE id = ?").run(id);
+          return sendJson(res, 200, {
+            ok: true,
+            archived: true,
+            order_count: orderCount,
+            message: orderCount > 0
+              ? `Archived safely because ${orderCount} order item(s) reference this product. Order history remains intact.`
+              : 'Product archived successfully.',
+            product: fetchProductById(id),
+          });
+        }
         db.prepare('DELETE FROM products WHERE id = ?').run(id);
-        return sendJson(res, 200, { ok: true });
+        return sendJson(res, 200, { ok: true, deleted: true, archived: false, message: 'Product permanently deleted.' });
       }
     }
 
@@ -1247,7 +1611,20 @@ async function handleApi(req, res, url) {
           const items = db.prepare('SELECT product_id, quantity FROM order_items WHERE order_id = ?').all(orderId);
           for (const it of items) {
             if (it.product_id) {
-              db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(it.quantity, it.product_id);
+              const pRow = db.prepare('SELECT stock FROM products WHERE id = ?').get(it.product_id);
+              if (pRow) {
+                db.prepare("UPDATE products SET stock = stock + ?, updated_at = datetime('now') WHERE id = ?").run(it.quantity, it.product_id);
+                recordStockMovement({
+                  productId: it.product_id,
+                  delta: it.quantity,
+                  previousStock: pRow.stock,
+                  newStock: pRow.stock + it.quantity,
+                  reason: 'order_cancel_restore',
+                  note: `Restored after cancelling order ${cur.order_number}`,
+                  referenceOrder: cur.order_number,
+                  changedBy: currentUser.id,
+                });
+              }
             }
           }
         }

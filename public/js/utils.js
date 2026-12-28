@@ -41,9 +41,12 @@ export function toast(message, type = 'info') {
   }, 3200);
 }
 
-export function openModal(title, bodyHtml, { wide = false, onMount = null } = {}) {
+let activeModalBeforeClose = null;
+
+export function openModal(title, bodyHtml, { wide = false, onMount = null, onBeforeClose = null } = {}) {
   const root = document.getElementById('modal-root');
   if (!root) return;
+  activeModalBeforeClose = typeof onBeforeClose === 'function' ? onBeforeClose : null;
   root.innerHTML = `
     <div class="modal-card ${wide ? 'modal-card--wide' : ''}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
       <div class="modal-head">
@@ -54,16 +57,26 @@ export function openModal(title, bodyHtml, { wide = false, onMount = null } = {}
     </div>
   `;
   root.hidden = false;
-  root.querySelector('#modal-close-btn')?.addEventListener('click', closeModal);
+  root.querySelector('#modal-close-btn')?.addEventListener('click', () => tryCloseModal());
   root.onclick = (e) => {
-    if (e.target === root) closeModal();
+    if (e.target === root) tryCloseModal();
   };
   if (typeof onMount === 'function') onMount(root);
+}
+
+export function tryCloseModal() {
+  if (typeof activeModalBeforeClose === 'function') {
+    const allowed = activeModalBeforeClose();
+    if (allowed === false) return false;
+  }
+  closeModal();
+  return true;
 }
 
 export function closeModal() {
   const root = document.getElementById('modal-root');
   if (!root) return;
+  activeModalBeforeClose = null;
   root.hidden = true;
   root.innerHTML = '';
 }

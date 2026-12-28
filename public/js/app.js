@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { state, bootstrapStore, subscribe, getCartCount, addToCart } from './store.js';
-import { escapeHtml, formatINR, toast } from './utils.js';
+import { escapeHtml, formatINR, toast, tryCloseModal } from './utils.js';
 import { initParallaxAndReveals, refreshReveals } from './parallax.js';
 import { renderHomePage } from './pages/home.js';
 import { renderShopPage } from './pages/shop.js';
@@ -247,9 +247,14 @@ function bindGlobalEvents() {
     }
   });
 
-  // Escape closes overlays
+  // Escape closes overlays (respects unsaved-changes check on modals)
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      const modalRoot = document.getElementById('modal-root');
+      if (modalRoot && !modalRoot.hidden) {
+        tryCloseModal();
+        return;
+      }
       closeMobileMenu();
       closeCartDrawer();
       closeSearch();

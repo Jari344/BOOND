@@ -1,7 +1,6 @@
 import { state } from '../store.js';
 import { escapeHtml } from '../utils.js';
 import {
-  COLLECTION_IDENTITY,
   renderCollectionsLookbook,
   renderHowItWorks,
   bindHowItWorks,
@@ -26,11 +25,15 @@ export function renderHomePage(container) {
   }).join(' ');
 
   const bySlug = (slug) => products.find((p) => p.slug === slug);
-  const aqua = bySlug('aqua-boond')?.cutout_url || '/assets/products/aqua-boond-cut.png';
-  const gamer = bySlug('gamer-boond')?.cutout_url || '/assets/products/gamer-boond-cut.png';
-  const travel = bySlug('travel-boond')?.cutout_url || '/assets/products/travel-boond-cut.png';
-  const nature = bySlug('nature-boond')?.cutout_url || '/assets/products/nature-boond-cut.png';
-  const fashion = bySlug('fashion-boond')?.cutout_url || '/assets/products/fashion-boond-cut.png';
+  const pickImg = (slug, fallback) => {
+    const p = bySlug(slug);
+    return (p && (p.cutout_url || p.image_url)) || fallback;
+  };
+  const aqua = pickImg('aqua-boond', '/assets/products/aqua-boond-cut.png');
+  const gamer = pickImg('gamer-boond', '/assets/products/gamer-boond-cut.png');
+  const travel = pickImg('travel-boond', '/assets/products/travel-boond-cut.png');
+  const nature = pickImg('nature-boond', '/assets/products/nature-boond-cut.png');
+  const fashion = pickImg('fashion-boond', '/assets/products/fashion-boond-cut.png');
 
   container.innerHTML = `
     <!-- ==================== SECTION 1 — EDITORIAL LEMON HERO (5-LAYER PARALLAX) ==================== -->
@@ -177,9 +180,9 @@ export function renderHomePage(container) {
             </p>
           </div>
           <div class="col-jump-strip">
-            ${COLLECTION_IDENTITY.map((c) => `
-              <a href="#col-${c.key}" class="col-jump-chip" data-scroll-target="#col-${c.key}">
-                <i style="background:${c.colorDot}"></i> ${escapeHtml(c.name)}
+            ${products.filter((p) => p.is_active !== false && !p.is_archived).map((p) => `
+              <a href="#col-${escapeHtml(p.slug)}" class="col-jump-chip" data-scroll-target="#col-${escapeHtml(p.slug)}">
+                <i style="background:${escapeHtml(p.accent_color || '#7776D8')}"></i> ${escapeHtml(p.name)}
               </a>
             `).join('')}
           </div>

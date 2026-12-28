@@ -65,11 +65,13 @@ export const COLLECTION_IDENTITY = [
 
 export function renderProductCard(product) {
   const hasSale = product.compare_at_price_inr > product.price_inr;
-  const savePct = hasSale
-    ? Math.round(((product.compare_at_price_inr - product.price_inr) / product.compare_at_price_inr) * 100)
-    : 0;
+  const savePct = Number(product.discount_percent) > 0
+    ? Math.round(Number(product.discount_percent))
+    : (hasSale
+        ? Math.round(((product.compare_at_price_inr - product.price_inr) / product.compare_at_price_inr) * 100)
+        : 0);
   const stockBadge = product.stock <= 0
-    ? '<span class="stock-pill stock-pill--out">Sold out</span>'
+    ? '<span class="stock-pill stock-pill--out">Out of stock</span>'
     : product.stock <= product.low_stock_threshold
       ? `<span class="stock-pill stock-pill--low">Only ${product.stock} left</span>`
       : `<span class="stock-pill">${product.stock} in stock</span>`;
@@ -79,13 +81,14 @@ export function renderProductCard(product) {
       <a href="/products/${encodeURIComponent(product.slug)}" data-link class="product-card__media" aria-label="View ${escapeHtml(product.name)}">
         <img src="${escapeHtml(product.image_url)}" alt="${escapeHtml(product.name)} — ${escapeHtml(product.shape_style)} paper soap" loading="lazy" />
         <span class="product-card__badge">${Number(product.sheet_count || 50)} Sheets</span>
-        ${hasSale && savePct >= 5 ? `<span class="product-card__badge product-card__badge--sale">-${savePct}%</span>` : ''}
+        ${savePct >= 1 ? `<span class="product-card__badge product-card__badge--sale">-${savePct}%</span>` : ''}
       </a>
       <div class="product-card__body">
         <span class="product-card__shape">${escapeHtml(product.shape_style || product.category_name || 'BOOND Edition')}</span>
         <h3 class="product-card__title">
           <a href="/products/${encodeURIComponent(product.slug)}" data-link>${escapeHtml(product.name)}</a>
         </h3>
+        ${product.tagline ? `<p style="font-size:0.82rem;font-weight:700;color:var(--boond-blue);margin:0 0 0.35rem">${escapeHtml(product.tagline)}</p>` : ''}
         <p class="product-card__desc">${escapeHtml(product.short_description)}</p>
         <div class="product-card__meta">
           <div>
@@ -105,39 +108,60 @@ export function renderProductCard(product) {
   `;
 }
 
-export function renderCollectionsLookbook(products) {
-  return COLLECTION_IDENTITY.map((meta, idx) => {
-    const product = products.find((p) => p.slug === meta.slug);
+export function renderCollectionsLookbook(products = []) {
+  const activeProducts = Array.isArray(products) ? products.filter((p) => p && p.is_active !== false && !p.is_archived) : [];
+  if (!activeProducts.length) return '';
+
+  const themeBySlug = Object.fromEntries(COLLECTION_IDENTITY.map((m) => [m.slug, m]));
+  const themeKeys = ['gamer', 'travel', 'aqua', 'nature', 'fashion'];
+
+  return activeProducts.map((product, idx) => {
+    const meta = themeBySlug[product.slug] || {
+      key: themeKeys[idx % themeKeys.length],
+      num: String(idx + 1).padStart(2, '0'),
+      btnClass: themeKeys[idx % themeKeys.length] === 'gamer' ? 'btn--lemon' : 'btn--primary',
+      icon: COLLECTION_IDENTITY[idx % COLLECTION_IDENTITY.length].icon,
+    };
+    const key = meta.key;
+    const num = String(idx + 1).padStart(2, '0');
     const flipped = idx % 2 === 1;
     const bgDriftX = flipped ? 0.55 : -0.55;
     const imgRot = flipped ? 10 : -10;
-    const imgUrl = product?.cutout_url || product?.image_url || `/assets/products/${meta.slug}-cut.png`;
-    const price = product ? formatINR(product.price_inr) : '₹79';
-    const mrp = product && product.compare_at_price_inr > product.price_inr ? formatINR(product.compare_at_price_inr) : '';
-    const stockText = !product
-      ? 'Available'
-      : product.stock <= 0
-        ? 'Out of Stock'
-        : product.stock <= product.low_stock_threshold
-          ? `Only ${product.stock} Left`
-          : `${product.stock} In Stock`;
+
+    // Live DB values always win over any static defaults!
+    const displayName = product.name;
+    const displayShape = product.shape_style || product.category_name || 'Pocket Edition';
+    const displayTagline = product.tagline || meta.tagline || 'Har Shape Mein Safai!';
+    const displayWatermark = `${displayName.split(' ')[0].toUpperCase()} • ${displayShape.split(' ')[0].toUpperCase()}`;
+    const imgUrl = product.cutout_url || product.image_url || '/assets/brand/product-collection.webp';
+    const isCutout = Boolean(product.cutout_url);
+    const price = formatINR(product.price_inr);
+    const hasSale = product.compare_at_price_inr > product.price_inr;
+    const mrp = hasSale ? formatINR(product.compare_at_price_inr) : '';
+    const savePct = Number(product.discount_percent) > 0 ? Math.round(Number(product.discount_percent)) : 0;
+    const stockText = product.stock <= 0
+      ? 'Out of Stock'
+      : product.stock <= product.low_stock_threshold
+        ? `Only ${product.stock} Left`
+        : `${product.stock} In Stock`;
 
     return `
-      <article class="col-band col-band--${meta.key} ${flipped ? 'col-band--flip' : ''}" id="col-${meta.key}">
+      <article class="col-band col-band--${escapeHtml(key)} ${flipped ? 'col-band--flip' : ''}" id="col-${escapeHtml(product.slug)}">
         <div class="col-band__bg-type" aria-hidden="true" data-parallax-x="${bgDriftX}">
-          ${escapeHtml(meta.watermark)} • ${escapeHtml(meta.watermark)} • ${escapeHtml(meta.watermark)}
+          ${escapeHtml(displayWatermark)} • ${escapeHtml(displayWatermark)} • ${escapeHtml(displayWatermark)}
         </div>
 
         <div class="container col-band__grid">
           <div class="col-band__visual">
-            <span class="col-band__num" aria-hidden="true" data-parallax="-0.2">${meta.num}</span>
+            <span class="col-band__num" aria-hidden="true" data-parallax="-0.2">${num}</span>
             <div class="col-band__ring" aria-hidden="true" data-parallax="0.18" data-parallax-rotate="25"></div>
             <div class="col-band__ring col-band__ring--inner" aria-hidden="true" data-parallax="-0.22" data-parallax-rotate="-35"></div>
-            <a href="/products/${encodeURIComponent(meta.slug)}" data-link aria-label="Explore ${escapeHtml(meta.name)}" style="display:flex;justify-content:center;align-items:center">
+            <a href="/products/${encodeURIComponent(product.slug)}" data-link aria-label="Explore ${escapeHtml(displayName)}" style="display:flex;justify-content:center;align-items:center">
               <img
                 src="${escapeHtml(imgUrl)}"
-                alt="${escapeHtml(meta.name)} — ${escapeHtml(meta.shape)} pocket paper soap"
+                alt="${escapeHtml(displayName)} — ${escapeHtml(displayShape)} pocket paper soap"
                 class="col-band__cutout"
+                style="${isCutout ? '' : 'border:2px solid var(--col-ink);background:#fff;padding:0.35rem;border-radius:12px'}"
                 loading="lazy"
                 data-parallax="-0.28"
                 data-parallax-rotate="${imgRot}"
@@ -148,25 +172,22 @@ export function renderCollectionsLookbook(products) {
           <div class="col-band__copy reveal">
             <div class="col-band__shape-badge">
               ${meta.icon}
-              <span>Edition ${meta.num} • ${escapeHtml(meta.shape)}</span>
+              <span>Edition ${num} • ${escapeHtml(displayShape)}</span>
             </div>
-            <h3 class="col-band__title">${escapeHtml(meta.name)}</h3>
-            <p class="col-band__tagline">${escapeHtml(meta.tagline)}</p>
-            <p class="col-band__desc">
-              ${escapeHtml(product?.short_description || `Uniquely shaped ${meta.shape.toLowerCase()} pocket case packing 50 ultra-thin, quick-dissolving paper soap sheets.`)}
-            </p>
+            <h3 class="col-band__title">${escapeHtml(displayName)}</h3>
+            <p class="col-band__tagline">${escapeHtml(displayTagline)}</p>
+            <p class="col-band__desc">${escapeHtml(product.short_description)}</p>
             <div class="col-band__price-row">
               <span class="col-band__price">${price}</span>
               ${mrp ? `<span class="col-band__mrp">${mrp}</span>` : ''}
+              ${savePct >= 1 ? `<span class="col-band__stock">-${savePct}% OFF</span>` : ''}
               <span class="col-band__stock">${escapeHtml(stockText)}</span>
             </div>
             <div class="col-band__actions">
-              <a href="/products/${encodeURIComponent(meta.slug)}" data-link class="btn ${meta.btnClass}">Explore Edition</a>
-              ${product ? `
-                <button type="button" class="btn btn--ghost" style="${meta.key === 'gamer' ? 'color:#fff;border-color:rgba(255,255,255,0.45)' : 'border-color:var(--col-ink);color:var(--col-ink)'}" data-add-to-cart="${product.id}" ${product.stock <= 0 ? 'disabled' : ''}>
-                  ${product.stock <= 0 ? 'Sold Out' : 'Add to Cart'}
-                </button>
-              ` : ''}
+              <a href="/products/${encodeURIComponent(product.slug)}" data-link class="btn ${meta.btnClass}">Explore Edition</a>
+              <button type="button" class="btn btn--ghost" style="${key === 'gamer' ? 'color:#fff;border-color:rgba(255,255,255,0.45)' : 'border-color:var(--col-ink);color:var(--col-ink)'}" data-add-to-cart="${product.id}" ${product.stock <= 0 ? 'disabled' : ''}>
+                ${product.stock <= 0 ? 'Sold Out' : 'Add to Cart'}
+              </button>
             </div>
           </div>
         </div>

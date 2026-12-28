@@ -57,10 +57,12 @@ export function initSchema() {
       category_id INTEGER,
       sku TEXT NOT NULL UNIQUE,
       shape_style TEXT DEFAULT '',
+      tagline TEXT DEFAULT '',
       short_description TEXT NOT NULL,
       description TEXT NOT NULL,
       price_inr REAL NOT NULL CHECK(price_inr >= 0),
       compare_at_price_inr REAL DEFAULT 0,
+      discount_percent REAL NOT NULL DEFAULT 0,
       stock INTEGER NOT NULL DEFAULT 0 CHECK(stock >= 0),
       low_stock_threshold INTEGER NOT NULL DEFAULT 15,
       sheet_count INTEGER NOT NULL DEFAULT 50,
@@ -74,8 +76,11 @@ export function initSchema() {
       cutout_url TEXT DEFAULT '',
       gallery_json TEXT NOT NULL DEFAULT '[]',
       accent_color TEXT DEFAULT '#168BD2',
+      seo_title TEXT DEFAULT '',
+      seo_description TEXT DEFAULT '',
       is_featured INTEGER NOT NULL DEFAULT 0,
       is_active INTEGER NOT NULL DEFAULT 1,
+      is_archived INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL
@@ -290,6 +295,21 @@ export function initSchema() {
       FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS stock_movements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL,
+      delta INTEGER NOT NULL,
+      previous_stock INTEGER NOT NULL,
+      new_stock INTEGER NOT NULL,
+      reason TEXT NOT NULL DEFAULT 'adjustment',
+      note TEXT DEFAULT '',
+      reference_order TEXT DEFAULT '',
+      changed_by INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+      FOREIGN KEY (changed_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_products_active ON products(is_active, is_featured);
     CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(order_status);
@@ -297,6 +317,7 @@ export function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(incurred_on);
     CREATE INDEX IF NOT EXISTS idx_returns_order ON returns(order_id);
+    CREATE INDEX IF NOT EXISTS idx_stock_movements_product ON stock_movements(product_id, id DESC);
   `);
 
   // Safe idempotent column migrations for existing databases
@@ -311,6 +332,35 @@ export function initSchema() {
   ensureColumn('orders', 'tracking_number', "TEXT DEFAULT ''");
   ensureColumn('orders', 'shipped_at', "TEXT DEFAULT ''");
   ensureColumn('orders', 'delivered_at', "TEXT DEFAULT ''");
+  ensureColumn('products', 'tagline', "TEXT DEFAULT ''");
+  ensureColumn('products', 'discount_percent', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn('products', 'seo_title', "TEXT DEFAULT ''");
+  ensureColumn('products', 'seo_description', "TEXT DEFAULT ''");
+  ensureColumn('products', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
+
+  // Ensure sensible default taglines and discount_percent for starter editions if blank
+  const starterTaglines = {
+    'gamer-boond': 'Game On, Germs Gone!',
+    'travel-boond': 'Safar Mein Safai!',
+    'aqua-boond': 'Freshness Har Pal!',
+    'nature-boond': 'Prakriti Jaisi Taazgi!',
+    'fashion-boond': 'Style Bhi, Safai Bhi!',
+  };
+  for (const [slug, tl] of Object.entries(starterTaglines)) {
+    db.prepare("UPDATE products SET tagline = ? WHERE slug = ? AND (tagline IS NULL OR tagline = '')").run(tl, slug);
+  }
+  db.prepare(`
+    UPDATE products
+    SET discount_percent = ROUND(((compare_at_price_inr - price_inr) / compare_at_price_inr) * 100, 1)
+    WHERE compare_at_price_inr > price_inr AND (discount_percent IS NULL OR discount_percent = 0)
+  `).run();
+}
+
+export function recordStockMovement({ productId, delta, previousStock, newStock, reason = 'adjustment', note = '', referenceOrder = '', changedBy = null }) {
+  db.prepare(`
+    INSERT INTO stock_movements (product_id, delta, previous_stock, new_stock, reason, note, reference_order, changed_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(productId, Number(delta), Number(previousStock), Number(newStock), String(reason || 'adjustment'), String(note || ''), String(referenceOrder || ''), changedBy || null);
 }
 
 export function getSetting(key, fallback = null) {
@@ -680,6 +730,17 @@ export function seedDatabase({ forceLogAdmin = false } = {}) {
 
 export function formatProduct(row) {
   if (!row) return null;
+  const price = Number(row.price_inr ?? 0);
+  const compareAt = Number(row.compare_at_price_inr ?? 0);
+  const storedDiscount = Number(row.discount_percent ?? 0);
+  const computedDiscount = compareAt > price && compareAt > 0
+    ? Math.round(((compareAt - price) / compareAt) * 1000) / 10
+    : 0;
+  const parsedGallery = safeJsonParse(row.gallery_json, null);
+  const gallery = Array.isArray(parsedGallery) && parsedGallery.length
+    ? parsedGallery
+    : (row.image_url ? [row.image_url] : []);
+
   return {
     id: row.id,
     name: row.name,
@@ -688,15 +749,17 @@ export function formatProduct(row) {
     category_name: row.category_name || '',
     category_slug: row.category_slug || '',
     sku: row.sku,
-    shape_style: row.shape_style,
-    short_description: row.short_description,
-    description: row.description,
-    price_inr: Number(row.price_inr),
-    compare_at_price_inr: Number(row.compare_at_price_inr || 0),
-    stock: Number(row.stock),
-    low_stock_threshold: Number(row.low_stock_threshold || 15),
-    sheet_count: Number(row.sheet_count || 50),
-    weight_grams: Number(row.weight_grams || 22),
+    shape_style: row.shape_style || '',
+    tagline: row.tagline || '',
+    short_description: row.short_description || '',
+    description: row.description || '',
+    price_inr: price,
+    compare_at_price_inr: compareAt,
+    discount_percent: storedDiscount > 0 ? storedDiscount : computedDiscount,
+    stock: Number(row.stock ?? 0),
+    low_stock_threshold: row.low_stock_threshold !== null && row.low_stock_threshold !== undefined ? Number(row.low_stock_threshold) : 15,
+    sheet_count: row.sheet_count !== null && row.sheet_count !== undefined ? Number(row.sheet_count) : 50,
+    weight_grams: row.weight_grams !== null && row.weight_grams !== undefined ? Number(row.weight_grams) : 22,
     dimensions: row.dimensions || '',
     packaging_info: row.packaging_info || '',
     usage_notes: row.usage_notes || '',
@@ -704,10 +767,14 @@ export function formatProduct(row) {
     variants: safeJsonParse(row.variants_json, []),
     image_url: row.image_url,
     cutout_url: row.cutout_url || '',
-    gallery: safeJsonParse(row.gallery_json, [row.image_url]),
+    gallery,
     accent_color: row.accent_color || '#168BD2',
+    seo_title: row.seo_title || '',
+    seo_description: row.seo_description || '',
     is_featured: Boolean(row.is_featured),
     is_active: Boolean(row.is_active),
+    is_archived: Boolean(row.is_archived),
+    order_count: row.order_count !== undefined ? Number(row.order_count || 0) : undefined,
     rating_avg: row.rating_avg !== undefined && row.rating_avg !== null ? Number(Number(row.rating_avg).toFixed(1)) : 0,
     review_count: Number(row.review_count || 0),
     created_at: row.created_at,

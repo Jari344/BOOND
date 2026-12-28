@@ -9,6 +9,7 @@ import {
   renderExpensesTab,
   renderReportsTab,
 } from './business.js';
+import { renderProductsTab } from './products.js';
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
@@ -203,6 +204,12 @@ async function loadTabContent(host) {
     if (activeTab === 'reports') return await renderReportsTab(host);
     if (activeTab === 'content') return await renderContentSettingsTab(host);
   } catch (err) {
+    if (err.data?.must_change_password) {
+      state.user = { ...(state.user || {}), must_change_password: true };
+      notify();
+      renderForcePasswordChange(host.closest('.admin-shell')?.parentElement || host, () => {});
+      return;
+    }
     host.innerHTML = `<div class="admin-panel"><p style="color:var(--status-danger)">${escapeHtml(err.message)}</p></div>`;
   }
 }
@@ -316,226 +323,7 @@ async function renderOverviewTab(host) {
   `;
 }
 
-/* ==================== TAB 2: PRODUCTS & CATEGORIES ==================== */
-async function renderProductsTab(host) {
-  const [pRes, cRes] = await Promise.all([api.get('/api/admin/products'), api.get('/api/admin/categories')]);
-  const products = pRes.products || [];
-  const categories = cRes.categories || [];
-
-  host.innerHTML = `
-    <div class="admin-topbar">
-      <h1>Products (${products.length})</h1>
-      <div style="display:flex;gap:0.6rem;flex-wrap:wrap">
-        <button type="button" class="btn btn--ghost btn--sm" id="btn-manage-cats">Categories (${categories.length})</button>
-        <button type="button" class="btn btn--primary btn--sm" id="btn-add-product">+ Add Product</button>
-      </div>
-    </div>
-
-    <div class="admin-panel">
-      <div class="table-scroll">
-        <table class="data-table">
-          <thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Price</th><th>Stock</th><th>Flags</th><th>Actions</th></tr></thead>
-          <tbody>
-            ${products.map((p) => `
-              <tr>
-                <td>
-                  <div style="display:flex;align-items:center;gap:0.7rem">
-                    <img src="${escapeHtml(p.image_url)}" alt="" class="data-table__thumb" />
-                    <div><strong>${escapeHtml(p.name)}</strong><div class="muted" style="font-size:0.78rem">${escapeHtml(p.shape_style)}</div></div>
-                  </div>
-                </td>
-                <td><code>${escapeHtml(p.sku)}</code></td>
-                <td>${escapeHtml(p.category_name || '—')}</td>
-                <td><strong>${formatINR(p.price_inr)}</strong>${p.compare_at_price_inr > p.price_inr ? `<div class="muted" style="font-size:0.76rem;text-decoration:line-through">${formatINR(p.compare_at_price_inr)}</div>` : ''}</td>
-                <td><span class="badge ${p.stock <= p.low_stock_threshold ? 'badge--Cancelled' : 'badge--Delivered'}">${p.stock}</span></td>
-                <td>
-                  ${p.is_featured ? '<span class="badge badge--Confirmed">Featured</span> ' : ''}
-                  <span class="badge ${p.is_active ? 'badge--Delivered' : 'badge--Cancelled'}">${p.is_active ? 'Active' : 'Hidden'}</span>
-                </td>
-                <td>
-                  <div style="display:flex;gap:0.4rem">
-                    <button type="button" class="btn btn--ghost btn--sm" data-edit-prod="${p.id}">Edit</button>
-                    <button type="button" class="btn btn--danger btn--sm" data-del-prod="${p.id}">Delete</button>
-                  </div>
-                </td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  `;
-
-  host.querySelector('#btn-add-product').addEventListener('click', () => openProductModal(null, categories, () => renderProductsTab(host)));
-  host.querySelector('#btn-manage-cats').addEventListener('click', () => openCategoriesModal(categories, () => renderProductsTab(host)));
-  host.querySelectorAll('[data-edit-prod]').forEach((b) =>
-    b.addEventListener('click', () => {
-      const p = products.find((x) => x.id === Number(b.dataset.editProd));
-      if (p) openProductModal(p, categories, () => renderProductsTab(host));
-    })
-  );
-  host.querySelectorAll('[data-del-prod]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      if (!confirm('Delete this product permanently?')) return;
-      await api.del(`/api/admin/products/${b.dataset.delProd}`);
-      toast('Product deleted.', 'info');
-      state.products = (await api.get('/api/products')).products;
-      renderProductsTab(host);
-    })
-  );
-}
-
-function openProductModal(product, categories, onSaved) {
-  const isEdit = Boolean(product);
-  const variantsText = (product?.variants || [{ label: 'Single Pack (50 Sheets)', price_inr: product?.price_inr || 79 }])
-    .map((v) => `${v.label}|${v.price_inr}`).join('\n');
-
-  openModal(
-    isEdit ? `Edit ${product.name}` : 'Add New Product',
-    `
-      <form id="prod-modal-form">
-        <div class="form-grid">
-          <div class="field"><label>Product Name</label><input name="name" required value="${escapeHtml(product?.name || '')}" /></div>
-          <div class="field"><label>SKU</label><input name="sku" required value="${escapeHtml(product?.sku || '')}" placeholder="BND-NEW-01" /></div>
-          <div class="field"><label>Shape Style</label><input name="shape_style" value="${escapeHtml(product?.shape_style || '')}" placeholder="e.g. Cloud Shape" /></div>
-          <div class="field"><label>Category</label>
-            <select name="category_id">
-              <option value="">Uncategorized</option>
-              ${categories.map((c) => `<option value="${c.id}" ${product?.category_id === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field"><label>Price (₹)</label><input name="price_inr" type="number" step="0.01" min="0" required value="${product?.price_inr ?? 79}" /></div>
-          <div class="field"><label>Compare-at MRP (₹)</label><input name="compare_at_price_inr" type="number" step="0.01" min="0" value="${product?.compare_at_price_inr ?? 0}" /></div>
-          <div class="field"><label>Stock Qty</label><input name="stock" type="number" min="0" required value="${product?.stock ?? 50}" /></div>
-          <div class="field"><label>Sheets / Pack</label><input name="sheet_count" type="number" min="1" value="${product?.sheet_count ?? 50}" /></div>
-          <div class="field field--full">
-            <label>Product Image (Upload or URL)</label>
-            <div class="upload-zone">
-              <img id="pm-img-preview" src="${escapeHtml(product?.image_url || '/assets/brand/product-collection.webp')}" alt="" />
-              <div style="flex:1;min-width:180px">
-                <input name="image_url" id="pm-img-url" value="${escapeHtml(product?.image_url || '/assets/brand/product-collection.webp')}" style="margin-bottom:0.45rem" />
-                <input type="file" id="pm-img-file" accept="image/png,image/jpeg,image/webp,image/gif" />
-              </div>
-            </div>
-          </div>
-          <div class="field field--full"><label>Short Description</label><input name="short_description" required value="${escapeHtml(product?.short_description || '')}" /></div>
-          <div class="field field--full"><label>Full Description</label><textarea name="description">${escapeHtml(product?.description || '')}</textarea></div>
-          <div class="field field--full"><label>Packaging Information</label><input name="packaging_info" value="${escapeHtml(product?.packaging_info || '')}" /></div>
-          <div class="field field--full"><label>Variants (one per line: Label|Price)</label><textarea name="variants_raw">${escapeHtml(variantsText)}</textarea></div>
-          <div class="field" style="flex-direction:row;align-items:center;gap:0.5rem">
-            <input type="checkbox" id="pm-feat" name="is_featured" style="width:auto" ${product?.is_featured ? 'checked' : ''} />
-            <label for="pm-feat" style="margin:0">Featured on Homepage</label>
-          </div>
-          <div class="field" style="flex-direction:row;align-items:center;gap:0.5rem">
-            <input type="checkbox" id="pm-active" name="is_active" style="width:auto" ${product?.is_active !== false ? 'checked' : ''} />
-            <label for="pm-active" style="margin:0">Active (Visible in Store)</label>
-          </div>
-        </div>
-        <button type="submit" class="btn btn--primary btn--block btn--lg">${isEdit ? 'Save Changes' : 'Create Product'}</button>
-      </form>
-    `,
-    {
-      wide: true,
-      onMount: (root) => {
-        const fileInput = root.querySelector('#pm-img-file');
-        const urlInput = root.querySelector('#pm-img-url');
-        const preview = root.querySelector('#pm-img-preview');
-        fileInput.addEventListener('change', async () => {
-          if (!fileInput.files?.[0]) return;
-          try {
-            const up = await api.uploadImage(fileInput.files[0]);
-            urlInput.value = up.url;
-            preview.src = up.url;
-            toast('Image uploaded!', 'success');
-          } catch (err) {
-            toast(err.message, 'error');
-          }
-        });
-        root.querySelector('#prod-modal-form').addEventListener('submit', async (e) => {
-          e.preventDefault();
-          const f = e.target;
-          const variants = f.variants_raw.value
-            .split('\n')
-            .map((line) => line.trim())
-            .filter(Boolean)
-            .map((line) => {
-              const [label, price] = line.split('|');
-              return { label: label.trim(), price_inr: Number(price || f.price_inr.value) };
-            });
-          const payload = {
-            name: f.name.value.trim(),
-            sku: f.sku.value.trim(),
-            shape_style: f.shape_style.value.trim(),
-            category_id: f.category_id.value ? Number(f.category_id.value) : null,
-            price_inr: Number(f.price_inr.value),
-            compare_at_price_inr: Number(f.compare_at_price_inr.value || 0),
-            stock: Number(f.stock.value),
-            sheet_count: Number(f.sheet_count.value || 50),
-            image_url: f.image_url.value.trim(),
-            short_description: f.short_description.value.trim(),
-            description: f.description.value.trim(),
-            packaging_info: f.packaging_info.value.trim(),
-            variants,
-            is_featured: f.is_featured.checked,
-            is_active: f.is_active.checked,
-          };
-          try {
-            if (isEdit) await api.put(`/api/admin/products/${product.id}`, payload);
-            else await api.post('/api/admin/products', payload);
-            state.products = (await api.get('/api/products')).products;
-            closeModal();
-            toast(isEdit ? 'Product updated!' : 'Product created!', 'success');
-            onSaved();
-          } catch (err) {
-            toast(err.message, 'error');
-          }
-        });
-      },
-    }
-  );
-}
-
-function openCategoriesModal(categories, onChange) {
-  openModal(
-    'Manage Categories',
-    `
-      <div id="cat-list" style="margin-bottom:1rem">
-        ${categories.map((c) => `
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:0.5rem 0;border-bottom:1px solid var(--boond-border)">
-            <div><strong>${escapeHtml(c.name)}</strong> <span class="muted">(${c.product_count || 0} products)</span></div>
-            <button type="button" class="text-link-danger" data-del-cat="${c.id}">Delete</button>
-          </div>
-        `).join('')}
-      </div>
-      <form id="cat-add-form" class="coupon-row">
-        <input name="name" required placeholder="New category name" />
-        <button type="submit" class="btn btn--primary btn--sm">Add</button>
-      </form>
-    `,
-    {
-      onMount: (root) => {
-        root.querySelector('#cat-add-form').addEventListener('submit', async (e) => {
-          e.preventDefault();
-          try {
-            await api.post('/api/admin/categories', { name: e.target.name.value.trim() });
-            closeModal();
-            toast('Category added!', 'success');
-            onChange();
-          } catch (err) {
-            toast(err.message, 'error');
-          }
-        });
-        root.querySelectorAll('[data-del-cat]').forEach((b) =>
-          b.addEventListener('click', async () => {
-            await api.del(`/api/admin/categories/${b.dataset.delCat}`);
-            closeModal();
-            onChange();
-          })
-        );
-      },
-    }
-  );
-}
+/* ==================== TAB 2: PRODUCTS & CATEGORIES (see ./products.js) ==================== */
 
 /* ==================== TAB 3: ORDERS ==================== */
 async function renderOrdersTab(host) {

@@ -169,6 +169,140 @@ body.is-admin {
 }
 .upload-zone img { width: 64px; height: 64px; border-radius: 10px; object-fit: cover; }
 
+/* Product Manager Modal & Gallery Manager */
+.pm-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  border-bottom: 1.5px solid var(--boond-border);
+  padding-bottom: 0.7rem;
+  margin-bottom: 1.15rem;
+}
+.pm-tab {
+  padding: 0.46rem 0.9rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--boond-border-strong);
+  background: #fff;
+  color: var(--boond-navy);
+  font-weight: 600;
+  font-size: 0.82rem;
+}
+.pm-tab.is-active {
+  background: var(--boond-navy);
+  color: #fff;
+  border-color: var(--boond-navy);
+}
+.pm-pane { display: none; }
+.pm-pane.is-active { display: block; }
+.pm-error {
+  color: var(--status-danger);
+  font-size: 0.78rem;
+  font-weight: 600;
+  min-height: 1em;
+}
+.field.has-error input,
+.field.has-error select,
+.field.has-error textarea {
+  border-color: var(--status-danger) !important;
+  background: #FFF6F5;
+}
+.pm-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 0.75rem;
+  margin: 0.85rem 0;
+}
+.pm-img-card {
+  border: 1.5px solid var(--boond-border-strong);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #F9FBFD;
+  display: flex;
+  flex-direction: column;
+}
+.pm-img-card.is-primary {
+  border-color: var(--boond-blue);
+  box-shadow: 0 0 0 2px rgba(22, 139, 210, 0.25);
+}
+.pm-img-card__thumb {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  background: var(--boond-cream);
+}
+.pm-img-card__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.pm-img-card__tag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  background: var(--boond-blue);
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 800;
+  padding: 0.16rem 0.45rem;
+  border-radius: 99px;
+  text-transform: uppercase;
+}
+.pm-img-card__actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.25rem;
+  padding: 0.4rem;
+}
+.pm-img-card__actions button,
+.pm-img-card__actions label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.28rem 0.35rem;
+  border-radius: 6px;
+  border: 1px solid var(--boond-border-strong);
+  background: #fff;
+  text-align: center;
+  cursor: pointer;
+}
+.pm-img-card__actions .is-danger { color: var(--status-danger); border-color: rgba(180,35,24,0.3); }
+.pm-dyn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  align-items: center;
+}
+.pm-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  border-top: 1.5px solid var(--boond-border);
+  padding-top: 1rem;
+  margin-top: 1.15rem;
+}
+.pm-dirty-flag {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--status-warn);
+}
+.pm-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255,255,255,0.4);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: pmSpin 0.7s linear infinite;
+}
+@keyframes pmSpin { to { transform: rotate(360deg); } }
+.pm-status-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 1rem;
+}
+
 @media (max-width: 960px) {
   .admin-shell { grid-template-columns: 1fr; }
   .admin-sidebar { display: none; }

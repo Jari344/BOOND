@@ -27,10 +27,21 @@ export async function renderProductDetailPage(container, slug, navigate) {
 
   const { product, related } = data;
   let reviews = data.reviews || [];
-  const gallery = (Array.isArray(product.gallery) && product.gallery.length ? product.gallery : [product.image_url]);
+  const rawGallery = Array.isArray(product.gallery) ? product.gallery.filter(Boolean) : [];
+  const gallery = product.image_url
+    ? [product.image_url, ...rawGallery.filter((u) => u !== product.image_url)]
+    : (rawGallery.length ? rawGallery : ['/assets/brand/product-collection.webp']);
   const variants = Array.isArray(product.variants) && product.variants.length
     ? product.variants
     : [{ label: `Single Pack (${product.sheet_count || 50} Sheets)`, price_inr: product.price_inr }];
+
+  // Apply SEO title & meta description from database
+  document.title = product.seo_title || `${product.name} — ${product.shape_style} Paper Soap | BOOND`;
+  const metaDesc = document.querySelector('meta[name="description"]');
+  if (metaDesc) metaDesc.setAttribute('content', product.seo_description || product.short_description || '');
+
+  const hasSale = product.compare_at_price_inr > product.price_inr;
+  const savePct = Number(product.discount_percent) > 0 ? Math.round(Number(product.discount_percent)) : 0;
 
   let selectedVariant = variants[0];
   let qty = 1;
@@ -72,6 +83,7 @@ export async function renderProductDetailPage(container, slug, navigate) {
           <div class="pdp-info">
             <span class="eyebrow">${escapeHtml(product.shape_style || product.category_name || 'BOOND Edition')}</span>
             <h1>${escapeHtml(product.name)}</h1>
+            ${product.tagline ? `<p style="font-family:var(--font-grotesk);font-size:1.1rem;font-weight:700;color:var(--boond-periwinkle-dark);margin:0 0 0.7rem">${escapeHtml(product.tagline)}</p>` : ''}
             <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap">
               ${product.review_count > 0
                 ? `<span class="review-stars" style="margin:0">${renderStars(product.rating_avg)}</span><span class="muted" style="font-size:0.88rem">${product.rating_avg} (${product.review_count} reviews)</span>`
@@ -81,7 +93,8 @@ export async function renderProductDetailPage(container, slug, navigate) {
 
             <div class="pdp-price-row">
               <span class="price" id="pdp-price">${formatINR(selectedVariant.price_inr)}</span>
-              ${product.compare_at_price_inr > product.price_inr ? `<span class="price-old" style="font-size:1.05rem">${formatINR(product.compare_at_price_inr)}</span>` : ''}
+              ${hasSale ? `<span class="price-old" style="font-size:1.05rem">${formatINR(product.compare_at_price_inr)}</span>` : ''}
+              ${savePct >= 1 ? `<span class="badge badge--Delivered">Save ${savePct}%</span>` : ''}
             </div>
 
             <p style="font-size:1.02rem">${escapeHtml(product.description)}</p>

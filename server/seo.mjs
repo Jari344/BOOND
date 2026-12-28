@@ -48,12 +48,12 @@ export function buildSeoPayload(db, pathname) {
              (SELECT COUNT(*) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS review_count
       FROM products p
       LEFT JOIN categories c ON c.id = p.category_id
-      WHERE p.slug = ? AND p.is_active = 1
+      WHERE p.slug = ? AND p.is_active = 1 AND p.is_archived = 0
     `).get(slug);
     if (row) {
       const p = formatProduct(row);
-      title = `${p.name} — ${p.shape_style} Paper Soap | ${storeName}`;
-      description = p.short_description;
+      title = p.seo_title || `${p.name} — ${p.shape_style} Paper Soap | ${storeName}`;
+      description = p.seo_description || p.short_description;
       image = p.image_url.startsWith('http') ? p.image_url : `${baseUrl}${p.image_url}`;
       type = 'product';
       jsonLd = {
@@ -115,7 +115,7 @@ export function injectSeoHtml(templateHtml, seo) {
 export function buildSitemapXml(db) {
   const baseUrl = config.publicBaseUrl;
   const staticPaths = ['/', '/shop', '/collections', '/story', '/why-boond', '/contact', '/policies/privacy', '/policies/terms', '/policies/shipping'];
-  const products = db.prepare('SELECT slug, updated_at FROM products WHERE is_active = 1 ORDER BY id').all();
+  const products = db.prepare('SELECT slug, updated_at FROM products WHERE is_active = 1 AND is_archived = 0 ORDER BY id').all();
   const urls = [
     ...staticPaths.map((p) => `  <url><loc>${escapeHtml(baseUrl + p)}</loc><changefreq>weekly</changefreq><priority>${p === '/' ? '1.0' : '0.8'}</priority></url>`),
     ...products.map((p) => `  <url><loc>${escapeHtml(`${baseUrl}/products/${p.slug}`)}</loc><lastmod>${escapeHtml(String(p.updated_at).slice(0, 10))}</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>`),

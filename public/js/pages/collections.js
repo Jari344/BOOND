@@ -1,5 +1,5 @@
 import { state } from '../store.js';
-import { COLLECTION_IDENTITY, renderCollectionsLookbook } from '../components.js';
+import { renderCollectionsLookbook } from '../components.js';
 import { escapeHtml } from '../utils.js';
 
 export function renderCollectionsPage(container) {
@@ -13,9 +13,9 @@ export function renderCollectionsPage(container) {
           Every BOOND edition has its own silhouette, colour mood, and pocket story — each packed with 50 ultra-thin paper soap sheets.
         </p>
         <div class="col-jump-strip">
-          ${COLLECTION_IDENTITY.map((c) => `
-            <a href="#col-${c.key}" class="col-jump-chip" data-col-jump="#col-${c.key}">
-              <i style="background:${c.colorDot}"></i> ${escapeHtml(c.name)}
+          ${products.filter((p) => p.is_active !== false && !p.is_archived).map((p) => `
+            <a href="#col-${escapeHtml(p.slug)}" class="col-jump-chip" data-col-jump="#col-${escapeHtml(p.slug)}">
+              <i style="background:${escapeHtml(p.accent_color || '#7776D8')}"></i> ${escapeHtml(p.name)}
             </a>
           `).join('')}
         </div>
