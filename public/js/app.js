@@ -4,6 +4,7 @@ import { escapeHtml, formatINR, toast } from './utils.js';
 import { initParallaxAndReveals, refreshReveals } from './parallax.js';
 import { renderHomePage } from './pages/home.js';
 import { renderShopPage } from './pages/shop.js';
+import { renderCollectionsPage } from './pages/collections.js';
 import { renderProductDetailPage } from './pages/product.js';
 import { renderStoryPage, renderWhyPage, renderContactPage, renderPolicyPage } from './pages/info.js';
 import { renderCartDrawer, renderCartPage } from './pages/cart.js';
@@ -85,11 +86,14 @@ async function renderRoute() {
   }
 
   if (pathname === '/' || pathname === '') {
-    document.title = `${state.settings?.store_name || 'BOOND'} — Safai Ab Har Shape Mein!`;
+    document.title = `${state.settings?.store_name || 'BOOND'} — The Future of Clean Is Here`;
     renderHomePage(appEl);
   } else if (pathname === '/shop') {
     document.title = 'Shop All Editions | BOOND';
     renderShopPage(appEl, query);
+  } else if (pathname === '/collections') {
+    document.title = 'Collections Lookbook | BOOND';
+    renderCollectionsPage(appEl);
   } else if (pathname.startsWith('/products/')) {
     const slug = decodeURIComponent(pathname.slice('/products/'.length).split('/')[0]);
     await renderProductDetailPage(appEl, slug, navigate);

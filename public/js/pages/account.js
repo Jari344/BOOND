@@ -64,6 +64,13 @@ export function renderTrackPage(container, query = {}) {
             </div>
           `).join('')}
           <div class="summary-row summary-row--total"><span>Total</span><span>${formatINR(o.total_inr)}</span></div>
+          ${o.courier_name || o.tracking_number ? `
+            <div style="margin-top:1rem;padding:0.85rem 1rem;background:var(--boond-lemon-soft);border:1px solid var(--boond-navy)">
+              <strong style="font-size:0.82rem;text-transform:uppercase;letter-spacing:0.06em;display:block;margin-bottom:0.2rem">Shipment Tracking</strong>
+              ${o.courier_name ? `<span>Courier: <strong>${escapeHtml(o.courier_name)}</strong></span> ` : ''}
+              ${o.tracking_number ? `<span style="margin-left:0.6rem">AWB / Tracking ID: <code>${escapeHtml(o.tracking_number)}</code></span>` : ''}
+            </div>
+          ` : ''}
           <h4 style="margin:1.2rem 0 0.4rem">Status Timeline</h4>
           <div class="timeline">
             ${(o.history || []).map((h) => `
@@ -256,6 +263,9 @@ function renderAuthForms(container, navigate) {
               ${mode === 'login'
                 ? 'New to BOOND? <button type="button" id="toggle-auth" style="background:none;border:none;color:var(--boond-blue);font-weight:700">Create account</button>'
                 : 'Already have an account? <button type="button" id="toggle-auth" style="background:none;border:none;color:var(--boond-blue);font-weight:700">Sign in</button>'}
+            </p>
+            <p style="text-align:center;margin:0.8rem 0 0;font-size:0.8rem">
+              <a href="/admin" data-link style="color:var(--boond-muted);font-weight:600">Store Admin Console →</a>
             </p>
           </div>
         </div>

@@ -1,52 +1,62 @@
-/* BOOND Official Brand Design Tokens */
+/* BOOND Editorial D2C Design Tokens */
 :root {
-  /* Core Palette from Official Logo & Banner */
+  /* Official Redesigned BOOND Colour System */
+  --boond-lemon: #F4F29B;
+  --boond-lemon-soft: #F8F7C4;
+  --boond-cream: #FFF9E9;
+  --boond-cream-deep: #F4ECDA;
   --boond-navy: #073B70;
   --boond-navy-dark: #052950;
+  --boond-periwinkle: #7776D8;
+  --boond-periwinkle-dark: #5D5CC4;
+  --boond-periwinkle-soft: #ECECFD;
   --boond-blue: #168BD2;
   --boond-blue-dark: #0F72B1;
-  --boond-sky: #4BB3F2;
-  --boond-light-blue: #E8F5FC;
+  --boond-light-blue: #E7F4FC;
   --boond-saffron: #FF851B;
-  --boond-saffron-dark: #E26E08;
-  --boond-cream: #FFF9EF;
-  --boond-cream-deep: #F9F0DE;
-  --boond-leaf: #439724;
+  --boond-saffron-dark: #DF6A06;
+  --boond-leaf: #2F7D20;
+  --boond-leaf-soft: #EAF5E4;
   --boond-white: #FFFFFF;
-  --boond-ink: #152B43;
-  --boond-muted: #50657C;
-  --boond-border: rgba(7, 59, 112, 0.12);
-  --boond-border-strong: rgba(7, 59, 112, 0.22);
+
+  --boond-ink: #0C2540;
+  --boond-muted: #4D6278;
+  --boond-border: rgba(7, 59, 112, 0.14);
+  --boond-border-strong: rgba(7, 59, 112, 0.34);
+  --boond-hairline: #073B70;
 
   /* Semantic Status */
-  --status-success: #167D46;
-  --status-success-bg: #E6F6EC;
-  --status-warn: #A85B00;
-  --status-warn-bg: #FFF3DE;
+  --status-success: #146E3C;
+  --status-success-bg: #E5F5EC;
+  --status-warn: #A35500;
+  --status-warn-bg: #FFF1D6;
   --status-danger: #B42318;
   --status-danger-bg: #FEECEA;
   --status-info: #0E6BA8;
-  --status-info-bg: #E8F5FC;
+  --status-info-bg: #E7F4FC;
 
-  /* Typography */
-  --font-display: 'Outfit', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-hindi: 'Noto Sans Devanagari', 'Kohinoor Devanagari', 'Outfit', sans-serif;
+  /* Editorial Typography */
+  --font-display: 'Syne', 'Space Grotesk', system-ui, -apple-system, sans-serif;
+  --font-grotesk: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-hindi: 'Noto Sans Devanagari', 'Kohinoor Devanagari', sans-serif;
 
-  /* Elevation & Radii */
-  --radius-sm: 10px;
-  --radius-md: 16px;
-  --radius-lg: 24px;
-  --radius-xl: 32px;
+  /* Refined Radii (editorial — crisp, not overly puffy) */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
   --radius-pill: 999px;
 
-  --shadow-xs: 0 1px 3px rgba(7, 59, 112, 0.06);
-  --shadow-sm: 0 6px 18px rgba(7, 59, 112, 0.08);
-  --shadow-md: 0 14px 36px rgba(7, 59, 112, 0.12);
-  --shadow-lg: 0 24px 60px rgba(7, 59, 112, 0.16);
+  /* Subtle tactile shadows */
+  --shadow-xs: 0 2px 6px rgba(7, 59, 112, 0.06);
+  --shadow-sm: 0 8px 22px rgba(7, 59, 112, 0.10);
+  --shadow-md: 0 18px 40px rgba(7, 59, 112, 0.14);
+  --shadow-float: 0 32px 58px rgba(7, 59, 112, 0.24);
 
   /* Layout */
-  --container-max: 1220px;
-  --header-height: 74px;
+  --container-max: 1320px;
+  --header-height: 76px;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
 }

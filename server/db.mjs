@@ -25,6 +25,7 @@ export function initSchema() {
       phone TEXT DEFAULT '',
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'customer' CHECK(role IN ('customer', 'admin')),
+      must_change_password INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -128,6 +129,10 @@ export function initSchema() {
       payment_method TEXT NOT NULL CHECK(payment_method IN ('COD', 'ONLINE_TEST')),
       payment_status TEXT NOT NULL DEFAULT 'PENDING' CHECK(payment_status IN ('PENDING', 'AWAITING_VERIFICATION', 'VERIFIED', 'FAILED', 'REFUNDED')),
       order_status TEXT NOT NULL DEFAULT 'Pending' CHECK(order_status IN ('Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled', 'Refunded')),
+      courier_name TEXT DEFAULT '',
+      tracking_number TEXT DEFAULT '',
+      shipped_at TEXT DEFAULT '',
+      delivered_at TEXT DEFAULT '',
       tracking_note TEXT DEFAULT '',
       notes TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -228,12 +233,84 @@ export function initSchema() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS suppliers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      contact_person TEXT DEFAULT '',
+      email TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      city TEXT DEFAULT '',
+      category TEXT DEFAULT 'Packaging',
+      lead_time_days INTEGER NOT NULL DEFAULT 7,
+      status TEXT NOT NULL DEFAULT 'Active' CHECK(status IN ('Active', 'Paused', 'Archived')),
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS packaging_materials (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      sku TEXT NOT NULL UNIQUE,
+      category TEXT DEFAULT 'Sleeve',
+      unit TEXT NOT NULL DEFAULT 'pcs',
+      stock_qty INTEGER NOT NULL DEFAULT 0 CHECK(stock_qty >= 0),
+      reorder_level INTEGER NOT NULL DEFAULT 100 CHECK(reorder_level >= 0),
+      unit_cost_inr REAL NOT NULL DEFAULT 0 CHECK(unit_cost_inr >= 0),
+      supplier_id INTEGER,
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS expenses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Operations',
+      amount_inr REAL NOT NULL CHECK(amount_inr >= 0),
+      incurred_on TEXT NOT NULL DEFAULT (date('now')),
+      vendor TEXT DEFAULT '',
+      payment_mode TEXT DEFAULT 'UPI',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS returns (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER NOT NULL,
+      order_number TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      resolution TEXT NOT NULL DEFAULT 'Refund' CHECK(resolution IN ('Refund', 'Replacement', 'Store Credit')),
+      refund_amount_inr REAL NOT NULL DEFAULT 0 CHECK(refund_amount_inr >= 0),
+      status TEXT NOT NULL DEFAULT 'Requested' CHECK(status IN ('Requested', 'Approved', 'Processing', 'Completed', 'Rejected')),
+      admin_note TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_products_active ON products(is_active, is_featured);
     CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
     CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(order_status);
     CREATE INDEX IF NOT EXISTS idx_reviews_product ON reviews(product_id, is_approved);
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(incurred_on);
+    CREATE INDEX IF NOT EXISTS idx_returns_order ON returns(order_id);
   `);
+
+  // Safe idempotent column migrations for existing databases
+  const ensureColumn = (table, col, def) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes(col)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def};`);
+    }
+  };
+  ensureColumn('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('orders', 'courier_name', "TEXT DEFAULT ''");
+  ensureColumn('orders', 'tracking_number', "TEXT DEFAULT ''");
+  ensureColumn('orders', 'shipped_at', "TEXT DEFAULT ''");
+  ensureColumn('orders', 'delivered_at', "TEXT DEFAULT ''");
 }
 
 export function getSetting(key, fallback = null) {
@@ -510,13 +587,14 @@ export function seedDatabase({ forceLogAdmin = false } = {}) {
     online_payment_test_enabled: true,
     payment_mode: config.paymentMode,
     promo_bar_text: 'Free shipping across India on orders above ₹299 • Use code BOOND10 for 10% off ₹199+',
-    hero_heading: 'Safai Ab Har Shape Mein!',
-    hero_subheading: 'Chhoti si BOOND, roz ki safai ka naya andaaz.',
-    intro_heading: 'Meet BOOND',
+    hero_heading: 'THE FUTURE OF CLEAN IS HERE',
+    hero_subheading: 'Discover a new way to carry everyday cleanliness. Different shapes, one fresh idea.',
+    intro_heading: 'NOT JUST SOAP. A LITTLE IDEA THAT GOES A LONG WAY.',
     intro_text: 'BOOND brings a creative twist to everyday handwashing with uniquely shaped, portable paper soap products. Thoughtfully sized for pockets, wallets, college bags, and long train journeys — because staying fresh should feel fun, effortless, and proudly modern Indian.',
-    showcase_heading: 'Har Shape. Same Freshness.',
+    showcase_heading: 'Different Shapes. One Fresh Idea.',
     showcase_text: 'From a gaming controller to an iconic Indian railway ticket, every BOOND case slips effortlessly into your routine while keeping 50 ultra-thin soap sheets crisp and dry inside.',
-    story_heading: 'Ek Chhoti Si BOOND, Ek Naya Idea.',
+    story_heading: 'SMALL DROP. BIG IDEA.',
+    cta_heading: 'READY FOR A FRESH NEW IDEA?',
     story_paragraphs: [
       'It started with a very ordinary moment on an Indian commute: dusty hands after a busy day, a crowded washbasin, and an empty soap dispenser. Carrying a bulky liquid bottle never made sense — and dull paper soap packets rarely sparked a smile.',
       'So we asked a simple question: why should something we carry every single day look boring? What if everyday handwashing felt fresh, expressive, and uniquely ours — shaped like the things young India actually loves?',
@@ -578,8 +656,8 @@ export function seedDatabase({ forceLogAdmin = false } = {}) {
     }
     const passwordHash = hashPassword(rawPassword);
     db.prepare(`
-      INSERT INTO users (name, email, phone, password_hash, role)
-      VALUES (?, ?, '', ?, 'admin')
+      INSERT INTO users (name, email, phone, password_hash, role, must_change_password)
+      VALUES (?, ?, '', ?, 'admin', 1)
     `).run(config.adminName, config.adminEmail, passwordHash);
 
     if (generated || forceLogAdmin) {

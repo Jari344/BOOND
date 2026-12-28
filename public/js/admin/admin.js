@@ -1,15 +1,29 @@
 import { api } from '../api.js';
 import { state, notify } from '../store.js';
 import { escapeHtml, formatINR, formatDate, renderStars, toast, openModal, closeModal, ORDER_STATUSES } from '../utils.js';
+import {
+  renderPackagingTab,
+  renderSuppliersTab,
+  renderShippingTab,
+  renderReturnsTab,
+  renderExpensesTab,
+  renderReportsTab,
+} from './business.js';
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'products', label: 'Products' },
+  { id: 'packaging', label: 'Packaging' },
+  { id: 'suppliers', label: 'Suppliers' },
   { id: 'orders', label: 'Orders' },
+  { id: 'shipping', label: 'Shipping' },
+  { id: 'returns', label: 'Returns & Refunds' },
+  { id: 'expenses', label: 'Expenses' },
   { id: 'customers', label: 'Customers' },
   { id: 'coupons', label: 'Coupons' },
   { id: 'reviews', label: 'Reviews' },
   { id: 'messages', label: 'Inbox' },
+  { id: 'reports', label: 'Reports' },
   { id: 'content', label: 'Content & Settings' },
 ];
 
@@ -21,6 +35,12 @@ export async function renderAdminPage(container, navigate) {
 
   if (!state.user || state.user.role !== 'admin') {
     renderAdminLogin(container, navigate);
+    return;
+  }
+
+  // Enforce mandatory password change on first login with temporary password
+  if (state.user.must_change_password) {
+    renderForcePasswordChange(container, navigate);
     return;
   }
 
@@ -86,7 +106,7 @@ function renderAdminLogin(container, navigate) {
         <p class="muted" style="font-size:0.9rem;margin-bottom:1.35rem">Secure dashboard access for BOOND store administrators.</p>
         ${state.user && state.user.role !== 'admin' ? `<p style="color:var(--status-danger);font-size:0.86rem;background:var(--status-danger-bg);padding:0.6rem;border-radius:10px">Signed in as ${escapeHtml(state.user.email)} (customer). Please sign in with an admin account.</p>` : ''}
         <form id="admin-login-form" style="text-align:left">
-          <div class="field"><label for="adm-email">Admin Email</label><input id="adm-email" name="email" type="email" required placeholder="admin@boond.in" /></div>
+          <div class="field"><label for="adm-email">Admin Email</label><input id="adm-email" name="email" type="email" required placeholder="you@boond.in" /></div>
           <div class="field"><label for="adm-pass">Password</label><input id="adm-pass" name="password" type="password" required placeholder="••••••••" /></div>
           <button type="submit" class="btn btn--primary btn--block btn--lg">Sign In to Console</button>
         </form>
@@ -107,7 +127,57 @@ function renderAdminLogin(container, navigate) {
       }
       state.user = res.user;
       notify();
-      toast('Welcome to BOOND Admin!', 'success');
+      toast(res.user.must_change_password ? 'Please set a new password to continue.' : 'Welcome to BOOND Admin!', 'success');
+      renderAdminPage(container, navigate);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+function renderForcePasswordChange(container, navigate) {
+  container.innerHTML = `
+    <div class="admin-login-wrap">
+      <div class="admin-login-card">
+        <img src="/assets/brand/logo-nav.png" alt="BOOND official logo" />
+        <span class="badge badge--Pending" style="margin-bottom:0.75rem">Security Required</span>
+        <h1>Change Temporary Password</h1>
+        <p class="muted" style="font-size:0.9rem;margin-bottom:1.3rem">
+          For your store's security, please replace your initial temporary password for <strong>${escapeHtml(state.user.email)}</strong> before entering the dashboard.
+        </p>
+        <form id="force-pass-form" style="text-align:left">
+          <div class="field"><label for="fp-cur">Current Temporary Password</label><input id="fp-cur" name="current_password" type="password" required /></div>
+          <div class="field"><label for="fp-new">New Strong Password (min 8 chars)</label><input id="fp-new" name="new_password" type="password" minlength="8" required /></div>
+          <div class="field"><label for="fp-cfm">Confirm New Password</label><input id="fp-cfm" name="confirm_password" type="password" minlength="8" required /></div>
+          <button type="submit" class="btn btn--primary btn--block btn--lg">Update Password &amp; Enter Console</button>
+        </form>
+        <div style="margin-top:1rem">
+          <button type="button" id="fp-logout" style="background:none;border:none;color:var(--boond-muted);font-size:0.86rem;font-weight:600">Sign out instead</button>
+        </div>
+      </div>
+    </div>
+  `;
+  container.querySelector('#fp-logout').addEventListener('click', async () => {
+    await api.post('/api/auth/logout');
+    state.user = null;
+    notify();
+    renderAdminLogin(container, navigate);
+  });
+  container.querySelector('#force-pass-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    if (f.new_password.value !== f.confirm_password.value) {
+      toast('New passwords do not match.', 'error');
+      return;
+    }
+    try {
+      const res = await api.post('/api/admin/change-password', {
+        current_password: f.current_password.value,
+        new_password: f.new_password.value,
+      });
+      state.user = res.user;
+      notify();
+      toast('Password updated! Welcome to BOOND Admin.', 'success');
       renderAdminPage(container, navigate);
     } catch (err) {
       toast(err.message, 'error');
@@ -120,11 +190,17 @@ async function loadTabContent(host) {
   try {
     if (activeTab === 'overview') return await renderOverviewTab(host);
     if (activeTab === 'products') return await renderProductsTab(host);
+    if (activeTab === 'packaging') return await renderPackagingTab(host);
+    if (activeTab === 'suppliers') return await renderSuppliersTab(host);
     if (activeTab === 'orders') return await renderOrdersTab(host);
+    if (activeTab === 'shipping') return await renderShippingTab(host);
+    if (activeTab === 'returns') return await renderReturnsTab(host);
+    if (activeTab === 'expenses') return await renderExpensesTab(host);
     if (activeTab === 'customers') return await renderCustomersTab(host);
     if (activeTab === 'coupons') return await renderCouponsTab(host);
     if (activeTab === 'reviews') return await renderReviewsTab(host);
     if (activeTab === 'messages') return await renderMessagesTab(host);
+    if (activeTab === 'reports') return await renderReportsTab(host);
     if (activeTab === 'content') return await renderContentSettingsTab(host);
   } catch (err) {
     host.innerHTML = `<div class="admin-panel"><p style="color:var(--status-danger)">${escapeHtml(err.message)}</p></div>`;
@@ -188,11 +264,13 @@ async function renderOverviewTab(host) {
 
     <div class="kpi-grid">
       <div class="kpi-card kpi-card--blue"><div class="kpi-card__label">Total Sales</div><div class="kpi-card__value">${formatINR(st.totalSales)}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Est. Net Profit</div><div class="kpi-card__value">${formatINR(st.netProfitEstimate ?? st.totalSales)}</div></div>
       <div class="kpi-card"><div class="kpi-card__label">Total Orders</div><div class="kpi-card__value">${st.totalOrders}</div></div>
       <div class="kpi-card kpi-card--warn"><div class="kpi-card__label">Pending Orders</div><div class="kpi-card__value">${st.pendingOrders}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Products</div><div class="kpi-card__value">${st.totalProducts}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Customers</div><div class="kpi-card__value">${st.totalCustomers}</div></div>
-      <div class="kpi-card kpi-card--warn"><div class="kpi-card__label">Low Stock</div><div class="kpi-card__value">${st.lowStockCount}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Expenses</div><div class="kpi-card__value">${formatINR(st.totalExpenses || 0)}</div></div>
+      <div class="kpi-card ${st.openReturnsCount ? 'kpi-card--warn' : ''}"><div class="kpi-card__label">Open Returns</div><div class="kpi-card__value">${st.openReturnsCount || 0}</div></div>
+      <div class="kpi-card ${st.lowStockCount ? 'kpi-card--warn' : ''}"><div class="kpi-card__label">Low Product Stock</div><div class="kpi-card__value">${st.lowStockCount}</div></div>
+      <div class="kpi-card ${st.lowPackagingCount ? 'kpi-card--warn' : ''}"><div class="kpi-card__label">Low Packaging</div><div class="kpi-card__value">${st.lowPackagingCount || 0}</div></div>
     </div>
 
     <div class="admin-2col">
@@ -569,8 +647,16 @@ function openOrderModal(order, onUpdated) {
             </select>
           </div>
           <div class="field">
+            <label>Courier Partner</label>
+            <input name="courier_name" value="${escapeHtml(order.courier_name || '')}" placeholder="e.g. Delhivery / BlueDart" />
+          </div>
+          <div class="field">
+            <label>AWB / Tracking Number</label>
+            <input name="tracking_number" value="${escapeHtml(order.tracking_number || '')}" placeholder="e.g. 14239012345" />
+          </div>
+          <div class="field">
             <label>Tracking / Internal Note</label>
-            <input name="note" value="${escapeHtml(order.tracking_note || '')}" placeholder="e.g. Shipped via Delhivery #..." />
+            <input name="note" value="${escapeHtml(order.tracking_note || '')}" placeholder="e.g. Packed & picked up" />
           </div>
         </div>
         ${order.payment_method === 'COD' ? `<label style="display:flex;align-items:center;gap:0.45rem;margin-bottom:0.9rem;font-size:0.88rem"><input type="checkbox" name="mark_cod_paid" style="width:auto" /> Mark COD cash collected (when Delivered)</label>` : ''}
@@ -587,6 +673,8 @@ function openOrderModal(order, onUpdated) {
           try {
             await api.patch(`/api/admin/orders/${order.id}/status`, {
               status: f.status.value,
+              courier_name: f.courier_name.value.trim(),
+              tracking_number: f.tracking_number.value.trim(),
               note: f.note.value.trim(),
               mark_cod_paid: f.mark_cod_paid?.checked || false,
             });
@@ -886,7 +974,8 @@ async function renderContentSettingsTab(host) {
           <div class="field"><label>Meet BOOND Heading</label><input name="intro_heading" value="${escapeHtml(s.intro_heading || '')}" /></div>
           <div class="field"><label>Showcase Heading</label><input name="showcase_heading" value="${escapeHtml(s.showcase_heading || '')}" /></div>
           <div class="field field--full"><label>Meet BOOND Intro Copy</label><textarea name="intro_text">${escapeHtml(s.intro_text || '')}</textarea></div>
-          <div class="field field--full"><label>Brand Story Heading</label><input name="story_heading" value="${escapeHtml(s.story_heading || '')}" /></div>
+          <div class="field"><label>Brand Story Heading</label><input name="story_heading" value="${escapeHtml(s.story_heading || '')}" /></div>
+          <div class="field"><label>Final CTA Heading</label><input name="cta_heading" value="${escapeHtml(s.cta_heading || '')}" /></div>
           <div class="field field--full"><label>Brand Story Paragraphs (blank line between paragraphs)</label><textarea name="story_paragraphs" style="min-height:130px">${escapeHtml(storyText)}</textarea></div>
           <div class="field field--full"><label>FAQ Items (one per line: Question || Answer)</label><textarea name="faq_raw" style="min-height:150px">${escapeHtml(faqText)}</textarea></div>
         </div>
@@ -948,6 +1037,7 @@ async function renderContentSettingsTab(host) {
         intro_text: f.intro_text.value.trim(),
         showcase_heading: f.showcase_heading.value.trim(),
         story_heading: f.story_heading.value.trim(),
+        cta_heading: f.cta_heading.value.trim(),
         story_paragraphs: storyParagraphs,
         faq_items: faqItems,
         contact_email: f.contact_email.value.trim(),

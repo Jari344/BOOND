@@ -8,7 +8,7 @@ export function buildSeoPayload(db, pathname) {
   const baseUrl = config.publicBaseUrl;
   const defaultImage = `${baseUrl}/assets/brand/og-banner.jpg`;
 
-  let title = `${storeName} — Safai Ab Har Shape Mein! | Pocket Paper Soap India`;
+  let title = `${storeName} — The Future of Clean Is Here | Pocket Paper Soap India`;
   let description = `${taglineHi} Discover uniquely shaped, portable BOOND paper soap editions — Gamer, Travel, Aqua, Nature & Fashion. Ultra thin, travel friendly, 50 sheets per pack.`;
   let image = defaultImage;
   let canonical = `${baseUrl}${pathname === '/' ? '' : pathname}`;
@@ -25,6 +25,9 @@ export function buildSeoPayload(db, pathname) {
   if (pathname === '/shop') {
     title = `Shop All Editions | ${storeName} Paper Soap`;
     description = 'Explore Gamer, Travel, Aqua, Nature & Fashion BOOND paper soap packs. Pocket-sized convenience with 50 sheets per protective case.';
+  } else if (pathname === '/collections') {
+    title = `Collections Lookbook | ${storeName}`;
+    description = 'Explore the five signature BOOND paper soap shapes: Gamer, Travel, Aqua, Nature, and Fashion.';
   } else if (pathname === '/story') {
     title = `Our Story — Ek Chhoti Si BOOND | ${storeName}`;
     description = 'The story behind BOOND, India’s creative pocket paper soap brand bringing joy and portability to everyday handwashing.';
@@ -111,7 +114,7 @@ export function injectSeoHtml(templateHtml, seo) {
 
 export function buildSitemapXml(db) {
   const baseUrl = config.publicBaseUrl;
-  const staticPaths = ['/', '/shop', '/story', '/why-boond', '/contact', '/policies/privacy', '/policies/terms', '/policies/shipping'];
+  const staticPaths = ['/', '/shop', '/collections', '/story', '/why-boond', '/contact', '/policies/privacy', '/policies/terms', '/policies/shipping'];
   const products = db.prepare('SELECT slug, updated_at FROM products WHERE is_active = 1 ORDER BY id').all();
   const urls = [
     ...staticPaths.map((p) => `  <url><loc>${escapeHtml(baseUrl + p)}</loc><changefreq>weekly</changefreq><priority>${p === '/' ? '1.0' : '0.8'}</priority></url>`),

@@ -290,7 +290,8 @@ function getPublicSettings() {
     intro_text: all.intro_text || '',
     showcase_heading: all.showcase_heading || 'Har Shape. Same Freshness.',
     showcase_text: all.showcase_text || '',
-    story_heading: all.story_heading || 'Ek Chhoti Si BOOND, Ek Naya Idea.',
+    story_heading: all.story_heading || 'SMALL DROP. BIG IDEA.',
+    cta_heading: all.cta_heading || 'READY FOR A FRESH NEW IDEA?',
     story_paragraphs: Array.isArray(all.story_paragraphs) ? all.story_paragraphs : [],
     faq_items: Array.isArray(all.faq_items) ? all.faq_items : [],
     contact_email: all.contact_email || 'hello@boond.in',
@@ -351,13 +352,17 @@ async function handleApi(req, res, url) {
     }
     return true;
   };
-  const requireAdmin = () => {
+  const requireAdmin = ({ allowPasswordChange = false } = {}) => {
     if (!currentUser) {
       sendError(res, 401, 'Admin sign-in required.');
       return false;
     }
     if (currentUser.role !== 'admin') {
       sendError(res, 403, 'Forbidden: Admin access required.');
+      return false;
+    }
+    if (!allowPasswordChange && currentUser.must_change_password) {
+      sendJson(res, 403, { error: 'Please change your temporary password before accessing the dashboard.', must_change_password: true });
       return false;
     }
     return true;
@@ -388,7 +393,7 @@ async function handleApi(req, res, url) {
       categories,
       products,
       reviews,
-      user: currentUser ? { id: currentUser.id, name: currentUser.name, email: currentUser.email, phone: currentUser.phone, role: currentUser.role } : null,
+      user: currentUser ? { id: currentUser.id, name: currentUser.name, email: currentUser.email, phone: currentUser.phone, role: currentUser.role, must_change_password: Boolean(currentUser.must_change_password) } : null,
     });
   }
 
@@ -839,7 +844,7 @@ async function handleApi(req, res, url) {
     const password = String(body.password || '');
     if (!email || !password) return sendError(res, 400, 'Please enter your email and password.');
 
-    const user = db.prepare('SELECT id, name, email, phone, password_hash, role FROM users WHERE LOWER(email) = ?').get(email);
+    const user = db.prepare('SELECT id, name, email, phone, password_hash, role, must_change_password FROM users WHERE LOWER(email) = ?').get(email);
     if (!user || !verifyPassword(password, user.password_hash)) {
       return sendError(res, 401, 'Invalid email or password.');
     }
@@ -847,7 +852,7 @@ async function handleApi(req, res, url) {
     return sendJson(
       res,
       200,
-      { user: { id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role } },
+      { user: { id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role, must_change_password: Boolean(user.must_change_password) } },
       { 'Set-Cookie': buildSessionCookie(token) }
     );
   }
@@ -861,7 +866,15 @@ async function handleApi(req, res, url) {
     if (!currentUser) return sendJson(res, 200, { user: null });
     const addresses = db.prepare('SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC').all(currentUser.id);
     return sendJson(res, 200, {
-      user: { id: currentUser.id, name: currentUser.name, email: currentUser.email, phone: currentUser.phone, role: currentUser.role, created_at: currentUser.created_at },
+      user: {
+        id: currentUser.id,
+        name: currentUser.name,
+        email: currentUser.email,
+        phone: currentUser.phone,
+        role: currentUser.role,
+        must_change_password: Boolean(currentUser.must_change_password),
+        created_at: currentUser.created_at,
+      },
       addresses,
     });
   }
@@ -926,6 +939,39 @@ async function handleApi(req, res, url) {
 
   // ==================== ADMIN API (STRICT RBAC) ====================
   if (pathname.startsWith('/api/admin/')) {
+    // Forced first-login password change endpoint
+    if (method === 'POST' && pathname === '/api/admin/change-password') {
+      if (!requireAdmin({ allowPasswordChange: true })) return;
+      const body = await readJson(req);
+      const currentPass = String(body.current_password || '');
+      const newPass = String(body.new_password || '');
+      if (newPass.length < 8) {
+        return sendError(res, 400, 'New password must be at least 8 characters long.');
+      }
+      const curRow = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(currentUser.id);
+      if (!verifyPassword(currentPass, curRow.password_hash)) {
+        return sendError(res, 400, 'Current temporary password is incorrect.');
+      }
+      if (verifyPassword(newPass, curRow.password_hash)) {
+        return sendError(res, 400, 'Please choose a new password different from your temporary password.');
+      }
+      db.prepare("UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = datetime('now') WHERE id = ?").run(
+        hashPassword(newPass),
+        currentUser.id
+      );
+      return sendJson(res, 200, {
+        ok: true,
+        user: {
+          id: currentUser.id,
+          name: currentUser.name,
+          email: currentUser.email,
+          phone: currentUser.phone,
+          role: currentUser.role,
+          must_change_password: false,
+        },
+      });
+    }
+
     if (!requireAdmin()) return;
 
     // Dashboard metrics + 14-day sales chart
@@ -937,8 +983,13 @@ async function handleApi(req, res, url) {
       const pendingOrders = Number(db.prepare("SELECT COUNT(*) AS c FROM orders WHERE order_status = 'Pending'").get().c);
       const unreadMessages = Number(db.prepare("SELECT COUNT(*) AS c FROM contact_messages WHERE status = 'New'").get().c);
       const newsletterCount = Number(db.prepare('SELECT COUNT(*) AS c FROM newsletter_subscribers').get().c);
+      const lowPackagingCount = Number(db.prepare('SELECT COUNT(*) AS c FROM packaging_materials WHERE stock_qty <= reorder_level').get().c);
+      const openReturnsCount = Number(db.prepare("SELECT COUNT(*) AS c FROM returns WHERE status IN ('Requested', 'Approved', 'Processing')").get().c);
+      const supplierCount = Number(db.prepare("SELECT COUNT(*) AS c FROM suppliers WHERE status = 'Active'").get().c);
+      const totalExpenses = Number(db.prepare('SELECT COALESCE(SUM(amount_inr), 0) AS s FROM expenses').get().s);
+      const totalRefunded = Number(db.prepare("SELECT COALESCE(SUM(total_inr), 0) AS s FROM orders WHERE order_status = 'Refunded'").get().s);
       const lowStockProducts = db.prepare('SELECT id, name, sku, stock, low_stock_threshold, image_url FROM products WHERE stock <= low_stock_threshold ORDER BY stock ASC').all();
-      const recentOrders = db.prepare('SELECT id, order_number, customer_name, customer_email, total_inr, payment_method, payment_status, order_status, created_at FROM orders ORDER BY id DESC LIMIT 8').all();
+      const recentOrders = db.prepare('SELECT id, order_number, customer_name, customer_email, total_inr, payment_method, payment_status, order_status, courier_name, tracking_number, created_at FROM orders ORDER BY id DESC LIMIT 8').all();
 
       // Build last 14 days revenue series
       const salesRows = db.prepare(`
@@ -963,7 +1014,22 @@ async function handleApi(req, res, url) {
       }
 
       return sendJson(res, 200, {
-        stats: { totalSales, totalOrders, totalProducts, totalCustomers, pendingOrders, lowStockCount: lowStockProducts.length, unreadMessages, newsletterCount },
+        stats: {
+          totalSales,
+          totalOrders,
+          totalProducts,
+          totalCustomers,
+          pendingOrders,
+          lowStockCount: lowStockProducts.length,
+          lowPackagingCount,
+          openReturnsCount,
+          supplierCount,
+          totalExpenses,
+          totalRefunded,
+          netProfitEstimate: Math.round((totalSales - totalExpenses) * 100) / 100,
+          unreadMessages,
+          newsletterCount,
+        },
         lowStockProducts,
         recentOrders,
         chartSeries,
@@ -1199,11 +1265,17 @@ async function handleApi(req, res, url) {
           paymentStatusUpdate = 'VERIFIED';
         }
 
+        const courierName = body.courier_name !== undefined ? cleanStr(body.courier_name, 80) : (cur.courier_name || '');
+        const trackingNumber = body.tracking_number !== undefined ? cleanStr(body.tracking_number, 100) : (cur.tracking_number || '');
+        const shippedAt = nextStatus === 'Shipped' && !cur.shipped_at ? new Date().toISOString() : (cur.shipped_at || '');
+        const deliveredAt = nextStatus === 'Delivered' && !cur.delivered_at ? new Date().toISOString() : (cur.delivered_at || '');
+
         db.prepare(`
           UPDATE orders
-          SET order_status = ?, payment_status = ?, tracking_note = ?, updated_at = datetime('now')
+          SET order_status = ?, payment_status = ?, courier_name = ?, tracking_number = ?,
+              shipped_at = ?, delivered_at = ?, tracking_note = ?, updated_at = datetime('now')
           WHERE id = ?
-        `).run(nextStatus, paymentStatusUpdate, note || cur.tracking_note, orderId);
+        `).run(nextStatus, paymentStatusUpdate, courierName, trackingNumber, shippedAt, deliveredAt, note || cur.tracking_note, orderId);
 
         db.prepare('INSERT INTO order_status_history (order_id, status, note, changed_by) VALUES (?, ?, ?, ?)').run(
           orderId, nextStatus, note || `Status updated to ${nextStatus}.`, currentUser.id
@@ -1341,7 +1413,7 @@ async function handleApi(req, res, url) {
         'store_name', 'tagline_hi', 'tagline_secondary', 'logo_url', 'banner_url',
         'shipping_flat_inr', 'free_shipping_above_inr', 'cod_enabled', 'online_payment_test_enabled',
         'promo_bar_text', 'hero_heading', 'hero_subheading', 'intro_heading', 'intro_text',
-        'showcase_heading', 'showcase_text', 'story_heading', 'story_paragraphs',
+        'showcase_heading', 'showcase_text', 'story_heading', 'cta_heading', 'story_paragraphs',
         'faq_items', 'contact_email', 'contact_phone', 'whatsapp_number', 'business_address',
         'social_links', 'analytics_measurement_id', 'featured_product_slugs',
       ];
@@ -1374,6 +1446,371 @@ async function handleApi(req, res, url) {
     }
     if (method === 'GET' && pathname === '/api/admin/newsletter') {
       return sendJson(res, 200, { subscribers: db.prepare('SELECT * FROM newsletter_subscribers ORDER BY id DESC').all() });
+    }
+
+    // ==================== SUPPLIERS CRUD ====================
+    if (method === 'GET' && pathname === '/api/admin/suppliers') {
+      const suppliers = db.prepare(`
+        SELECT s.*, (SELECT COUNT(*) FROM packaging_materials pm WHERE pm.supplier_id = s.id) AS material_count
+        FROM suppliers s ORDER BY s.id DESC
+      `).all();
+      return sendJson(res, 200, { suppliers });
+    }
+    if (method === 'POST' && pathname === '/api/admin/suppliers') {
+      const body = await readJson(req);
+      const name = cleanStr(body.name, 120);
+      if (!name) return sendError(res, 400, 'Supplier name is required.');
+      const status = ['Active', 'Paused', 'Archived'].includes(body.status) ? body.status : 'Active';
+      const r = db.prepare(`
+        INSERT INTO suppliers (name, contact_person, email, phone, city, category, lead_time_days, status, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        name,
+        cleanStr(body.contact_person || '', 100),
+        cleanStr(body.email || '', 120),
+        cleanStr(body.phone || '', 30),
+        cleanStr(body.city || '', 80),
+        cleanStr(body.category || 'Packaging', 60),
+        toPositiveInt(body.lead_time_days, 7, 365),
+        status,
+        cleanMultiline(body.notes || '', 600)
+      );
+      return sendJson(res, 201, { supplier: db.prepare('SELECT * FROM suppliers WHERE id = ?').get(r.lastInsertRowid) });
+    }
+    const supMatch = pathname.match(/^\/api\/admin\/suppliers\/(\d+)$/);
+    if (supMatch) {
+      const id = Number(supMatch[1]);
+      const cur = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id);
+      if (!cur) return sendError(res, 404, 'Supplier not found.');
+      if (method === 'PUT') {
+        const body = await readJson(req);
+        const status = ['Active', 'Paused', 'Archived'].includes(body.status) ? body.status : cur.status;
+        db.prepare(`
+          UPDATE suppliers SET name = ?, contact_person = ?, email = ?, phone = ?, city = ?, category = ?, lead_time_days = ?, status = ?, notes = ?, updated_at = datetime('now')
+          WHERE id = ?
+        `).run(
+          cleanStr(body.name ?? cur.name, 120),
+          cleanStr(body.contact_person ?? cur.contact_person, 100),
+          cleanStr(body.email ?? cur.email, 120),
+          cleanStr(body.phone ?? cur.phone, 30),
+          cleanStr(body.city ?? cur.city, 80),
+          cleanStr(body.category ?? cur.category, 60),
+          body.lead_time_days !== undefined ? toPositiveInt(body.lead_time_days, cur.lead_time_days, 365) : cur.lead_time_days,
+          status,
+          cleanMultiline(body.notes ?? cur.notes, 600),
+          id
+        );
+        return sendJson(res, 200, { supplier: db.prepare('SELECT * FROM suppliers WHERE id = ?').get(id) });
+      }
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM suppliers WHERE id = ?').run(id);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    // ==================== PACKAGING MATERIALS CRUD ====================
+    if (method === 'GET' && pathname === '/api/admin/packaging') {
+      const materials = db.prepare(`
+        SELECT pm.*, s.name AS supplier_name
+        FROM packaging_materials pm
+        LEFT JOIN suppliers s ON s.id = pm.supplier_id
+        ORDER BY pm.id DESC
+      `).all();
+      return sendJson(res, 200, { materials });
+    }
+    if (method === 'POST' && pathname === '/api/admin/packaging') {
+      const body = await readJson(req);
+      const name = cleanStr(body.name, 120);
+      const sku = cleanStr(body.sku || `PKG-${crypto.randomBytes(2).toString('hex').toUpperCase()}`, 40).toUpperCase();
+      if (!name) return sendError(res, 400, 'Material name is required.');
+      const supplierId = body.supplier_id ? toPositiveInt(body.supplier_id, null) : null;
+      try {
+        const r = db.prepare(`
+          INSERT INTO packaging_materials (name, sku, category, unit, stock_qty, reorder_level, unit_cost_inr, supplier_id, notes)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          name, sku,
+          cleanStr(body.category || 'Sleeve', 60),
+          cleanStr(body.unit || 'pcs', 24),
+          toPositiveInt(body.stock_qty, 0, 10000000),
+          toPositiveInt(body.reorder_level, 100, 1000000),
+          toMoney(body.unit_cost_inr, 0),
+          supplierId || null,
+          cleanMultiline(body.notes || '', 500)
+        );
+        return sendJson(res, 201, { material: db.prepare('SELECT * FROM packaging_materials WHERE id = ?').get(r.lastInsertRowid) });
+      } catch (e) {
+        if (String(e.message).includes('UNIQUE')) return sendError(res, 409, 'Packaging SKU already exists.');
+        throw e;
+      }
+    }
+    const pkgMatch = pathname.match(/^\/api\/admin\/packaging\/(\d+)$/);
+    if (pkgMatch) {
+      const id = Number(pkgMatch[1]);
+      const cur = db.prepare('SELECT * FROM packaging_materials WHERE id = ?').get(id);
+      if (!cur) return sendError(res, 404, 'Packaging material not found.');
+      if (method === 'PUT') {
+        const body = await readJson(req);
+        const supplierId = body.supplier_id !== undefined ? (body.supplier_id ? toPositiveInt(body.supplier_id, null) : null) : cur.supplier_id;
+        try {
+          db.prepare(`
+            UPDATE packaging_materials SET name = ?, sku = ?, category = ?, unit = ?, stock_qty = ?, reorder_level = ?, unit_cost_inr = ?, supplier_id = ?, notes = ?, updated_at = datetime('now')
+            WHERE id = ?
+          `).run(
+            cleanStr(body.name ?? cur.name, 120),
+            cleanStr(body.sku ?? cur.sku, 40).toUpperCase(),
+            cleanStr(body.category ?? cur.category, 60),
+            cleanStr(body.unit ?? cur.unit, 24),
+            body.stock_qty !== undefined ? toPositiveInt(body.stock_qty, cur.stock_qty, 10000000) : cur.stock_qty,
+            body.reorder_level !== undefined ? toPositiveInt(body.reorder_level, cur.reorder_level, 1000000) : cur.reorder_level,
+            body.unit_cost_inr !== undefined ? toMoney(body.unit_cost_inr, cur.unit_cost_inr) : cur.unit_cost_inr,
+            supplierId || null,
+            cleanMultiline(body.notes ?? cur.notes, 500),
+            id
+          );
+          return sendJson(res, 200, { material: db.prepare('SELECT * FROM packaging_materials WHERE id = ?').get(id) });
+        } catch (e) {
+          if (String(e.message).includes('UNIQUE')) return sendError(res, 409, 'Another material already uses that SKU.');
+          throw e;
+        }
+      }
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM packaging_materials WHERE id = ?').run(id);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    // ==================== EXPENSES CRUD ====================
+    if (method === 'GET' && pathname === '/api/admin/expenses') {
+      const expenses = db.prepare('SELECT * FROM expenses ORDER BY incurred_on DESC, id DESC').all();
+      const total = Number(db.prepare('SELECT COALESCE(SUM(amount_inr), 0) AS s FROM expenses').get().s);
+      return sendJson(res, 200, { expenses, total_inr: total });
+    }
+    if (method === 'POST' && pathname === '/api/admin/expenses') {
+      const body = await readJson(req);
+      const title = cleanStr(body.title, 140);
+      const amount = toMoney(body.amount_inr, -1);
+      if (!title || amount < 0) return sendError(res, 400, 'Expense title and valid amount are required.');
+      const r = db.prepare(`
+        INSERT INTO expenses (title, category, amount_inr, incurred_on, vendor, payment_mode, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        title,
+        cleanStr(body.category || 'Operations', 60),
+        amount,
+        cleanStr(body.incurred_on || new Date().toISOString().slice(0, 10), 20),
+        cleanStr(body.vendor || '', 100),
+        cleanStr(body.payment_mode || 'UPI', 40),
+        cleanMultiline(body.notes || '', 500)
+      );
+      return sendJson(res, 201, { expense: db.prepare('SELECT * FROM expenses WHERE id = ?').get(r.lastInsertRowid) });
+    }
+    const expMatch = pathname.match(/^\/api\/admin\/expenses\/(\d+)$/);
+    if (expMatch) {
+      const id = Number(expMatch[1]);
+      if (method === 'PUT') {
+        const cur = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+        if (!cur) return sendError(res, 404, 'Expense not found.');
+        const body = await readJson(req);
+        db.prepare(`
+          UPDATE expenses SET title = ?, category = ?, amount_inr = ?, incurred_on = ?, vendor = ?, payment_mode = ?, notes = ?
+          WHERE id = ?
+        `).run(
+          cleanStr(body.title ?? cur.title, 140),
+          cleanStr(body.category ?? cur.category, 60),
+          body.amount_inr !== undefined ? toMoney(body.amount_inr, cur.amount_inr) : cur.amount_inr,
+          cleanStr(body.incurred_on ?? cur.incurred_on, 20),
+          cleanStr(body.vendor ?? cur.vendor, 100),
+          cleanStr(body.payment_mode ?? cur.payment_mode, 40),
+          cleanMultiline(body.notes ?? cur.notes, 500),
+          id
+        );
+        return sendJson(res, 200, { expense: db.prepare('SELECT * FROM expenses WHERE id = ?').get(id) });
+      }
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    // ==================== RETURNS & REFUNDS CRUD ====================
+    if (method === 'GET' && pathname === '/api/admin/returns') {
+      const returns = db.prepare(`
+        SELECT rt.*, o.customer_name, o.customer_email, o.total_inr AS order_total_inr, o.payment_status, o.order_status
+        FROM returns rt
+        JOIN orders o ON o.id = rt.order_id
+        ORDER BY rt.id DESC
+      `).all();
+      return sendJson(res, 200, { returns });
+    }
+    if (method === 'POST' && pathname === '/api/admin/returns') {
+      const body = await readJson(req);
+      const orderNum = cleanStr(body.order_number || '', 40).toUpperCase();
+      const orderIdInput = toPositiveInt(body.order_id, 0);
+      const order = orderIdInput
+        ? db.prepare('SELECT * FROM orders WHERE id = ?').get(orderIdInput)
+        : db.prepare('SELECT * FROM orders WHERE UPPER(order_number) = ?').get(orderNum);
+      if (!order) return sendError(res, 404, 'Matching order not found.');
+      const reason = cleanMultiline(body.reason || '', 500);
+      if (!reason) return sendError(res, 400, 'Return reason is required.');
+      const resolution = ['Refund', 'Replacement', 'Store Credit'].includes(body.resolution) ? body.resolution : 'Refund';
+      const refundAmt = body.refund_amount_inr !== undefined ? Math.min(Number(order.total_inr), toMoney(body.refund_amount_inr, 0)) : Number(order.total_inr);
+      const r = db.prepare(`
+        INSERT INTO returns (order_id, order_number, reason, resolution, refund_amount_inr, status, admin_note)
+        VALUES (?, ?, ?, ?, ?, 'Requested', ?)
+      `).run(order.id, order.order_number, reason, resolution, refundAmt, cleanMultiline(body.admin_note || '', 400));
+      return sendJson(res, 201, { return_request: db.prepare('SELECT * FROM returns WHERE id = ?').get(r.lastInsertRowid) });
+    }
+    const retMatch = pathname.match(/^\/api\/admin\/returns\/(\d+)$/);
+    if (retMatch) {
+      const id = Number(retMatch[1]);
+      const cur = db.prepare('SELECT * FROM returns WHERE id = ?').get(id);
+      if (!cur) return sendError(res, 404, 'Return request not found.');
+      if (method === 'PATCH') {
+        const body = await readJson(req);
+        const nextStatus = ['Requested', 'Approved', 'Processing', 'Completed', 'Rejected'].includes(body.status) ? body.status : cur.status;
+        const adminNote = cleanMultiline(body.admin_note ?? cur.admin_note, 400);
+        const refundAmt = body.refund_amount_inr !== undefined ? toMoney(body.refund_amount_inr, cur.refund_amount_inr) : cur.refund_amount_inr;
+
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          db.prepare(`
+            UPDATE returns SET status = ?, admin_note = ?, refund_amount_inr = ?, updated_at = datetime('now') WHERE id = ?
+          `).run(nextStatus, adminNote, refundAmt, id);
+
+          if (nextStatus === 'Completed' && cur.resolution === 'Refund' && body.sync_order_refund !== false) {
+            const ord = db.prepare('SELECT * FROM orders WHERE id = ?').get(cur.order_id);
+            if (ord && ord.order_status !== 'Refunded') {
+              const pay = db.prepare('SELECT * FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1').get(ord.id);
+              let payStatus = ord.payment_status;
+              if (pay && pay.status === 'VERIFIED') {
+                const rfndId = generateRefundId();
+                db.prepare("UPDATE payments SET status = 'REFUNDED', refund_id = ?, updated_at = datetime('now') WHERE id = ?").run(rfndId, pay.id);
+                payStatus = 'REFUNDED';
+              }
+              db.prepare("UPDATE orders SET order_status = 'Refunded', payment_status = ?, updated_at = datetime('now') WHERE id = ?").run(payStatus, ord.id);
+              db.prepare('INSERT INTO order_status_history (order_id, status, note, changed_by) VALUES (?, ?, ?, ?)').run(
+                ord.id, 'Refunded', `Return #${id} completed: ₹${refundAmt}`, currentUser.id
+              );
+            }
+          }
+          db.exec('COMMIT');
+        } catch (e) {
+          db.exec('ROLLBACK');
+          throw e;
+        }
+        return sendJson(res, 200, { return_request: db.prepare('SELECT * FROM returns WHERE id = ?').get(id) });
+      }
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM returns WHERE id = ?').run(id);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    // ==================== BUSINESS REPORTS & ANALYTICS ====================
+    if (method === 'GET' && pathname === '/api/admin/reports') {
+      const salesAgg = db.prepare(`
+        SELECT
+          COUNT(*) AS active_orders,
+          COALESCE(SUM(subtotal_inr), 0) AS gross_sales,
+          COALESCE(SUM(discount_inr), 0) AS total_discounts,
+          COALESCE(SUM(shipping_inr), 0) AS shipping_collected,
+          COALESCE(SUM(total_inr), 0) AS net_sales
+        FROM orders
+        WHERE order_status NOT IN ('Cancelled', 'Refunded')
+      `).get();
+      const refundedAmt = Number(db.prepare("SELECT COALESCE(SUM(total_inr), 0) AS s FROM orders WHERE order_status = 'Refunded'").get().s);
+      const totalExpenses = Number(db.prepare('SELECT COALESCE(SUM(amount_inr), 0) AS s FROM expenses').get().s);
+      const packagingValue = Number(db.prepare('SELECT COALESCE(SUM(stock_qty * unit_cost_inr), 0) AS s FROM packaging_materials').get().s);
+      const inventoryRetailValue = Number(db.prepare('SELECT COALESCE(SUM(stock * price_inr), 0) AS s FROM products WHERE is_active = 1').get().s);
+      const avgOrderValue = salesAgg.active_orders > 0 ? Math.round((Number(salesAgg.net_sales) / Number(salesAgg.active_orders)) * 100) / 100 : 0;
+
+      const byStatus = db.prepare('SELECT order_status AS status, COUNT(*) AS count, COALESCE(SUM(total_inr), 0) AS amount FROM orders GROUP BY order_status ORDER BY count DESC').all();
+      const byProduct = db.prepare(`
+        SELECT oi.product_name, SUM(oi.quantity) AS units_sold, COALESCE(SUM(oi.line_total_inr), 0) AS revenue
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        WHERE o.order_status NOT IN ('Cancelled', 'Refunded')
+        GROUP BY oi.product_name
+        ORDER BY revenue DESC
+      `).all();
+      const expensesByCategory = db.prepare(`
+        SELECT category, COUNT(*) AS count, COALESCE(SUM(amount_inr), 0) AS total
+        FROM expenses
+        GROUP BY category
+        ORDER BY total DESC
+      `).all();
+      const topCustomers = db.prepare(`
+        SELECT customer_name AS name, LOWER(customer_email) AS email, COUNT(*) AS orders, COALESCE(SUM(total_inr), 0) AS spent
+        FROM orders
+        WHERE order_status NOT IN ('Cancelled', 'Refunded')
+        GROUP BY LOWER(customer_email)
+        ORDER BY spent DESC
+        LIMIT 8
+      `).all();
+
+      return sendJson(res, 200, {
+        summary: {
+          active_orders: Number(salesAgg.active_orders),
+          gross_sales: Number(salesAgg.gross_sales),
+          total_discounts: Number(salesAgg.total_discounts),
+          shipping_collected: Number(salesAgg.shipping_collected),
+          net_sales: Number(salesAgg.net_sales),
+          refunded_amount: refundedAmt,
+          total_expenses: totalExpenses,
+          net_profit_estimate: Math.round((Number(salesAgg.net_sales) - totalExpenses) * 100) / 100,
+          avg_order_value: avgOrderValue,
+          packaging_stock_value: Math.round(packagingValue * 100) / 100,
+          inventory_retail_value: Math.round(inventoryRetailValue * 100) / 100,
+        },
+        byStatus,
+        byProduct,
+        expensesByCategory,
+        topCustomers,
+      });
+    }
+
+    // ==================== CSV EXPORTS ====================
+    const exportMatch = pathname.match(/^\/api\/admin\/export\/([a-z]+)$/);
+    if (method === 'GET' && exportMatch) {
+      const type = exportMatch[1];
+      const csvCell = (val) => {
+        let s = String(val ?? '');
+        if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+        return `"${s.replaceAll('"', '""')}"`;
+      };
+      const toCsv = (headers, rows) => [headers.map(csvCell).join(','), ...rows.map((r) => headers.map((h) => csvCell(r[h])).join(','))].join('\r\n');
+
+      let csv = '';
+      if (type === 'orders') {
+        const rows = db.prepare('SELECT order_number, customer_name, customer_email, customer_phone, city, state, pincode, subtotal_inr, discount_inr, shipping_inr, total_inr, coupon_code, payment_method, payment_status, order_status, courier_name, tracking_number, created_at FROM orders ORDER BY id DESC').all();
+        csv = toCsv(['order_number', 'customer_name', 'customer_email', 'customer_phone', 'city', 'state', 'pincode', 'subtotal_inr', 'discount_inr', 'shipping_inr', 'total_inr', 'coupon_code', 'payment_method', 'payment_status', 'order_status', 'courier_name', 'tracking_number', 'created_at'], rows);
+      } else if (type === 'products') {
+        const rows = db.prepare('SELECT sku, name, shape_style, price_inr, compare_at_price_inr, stock, low_stock_threshold, sheet_count, is_active FROM products ORDER BY id').all();
+        csv = toCsv(['sku', 'name', 'shape_style', 'price_inr', 'compare_at_price_inr', 'stock', 'low_stock_threshold', 'sheet_count', 'is_active'], rows);
+      } else if (type === 'packaging') {
+        const rows = db.prepare('SELECT pm.sku, pm.name, pm.category, pm.unit, pm.stock_qty, pm.reorder_level, pm.unit_cost_inr, COALESCE(s.name, "") AS supplier_name FROM packaging_materials pm LEFT JOIN suppliers s ON s.id = pm.supplier_id ORDER BY pm.id').all();
+        csv = toCsv(['sku', 'name', 'category', 'unit', 'stock_qty', 'reorder_level', 'unit_cost_inr', 'supplier_name'], rows);
+      } else if (type === 'expenses') {
+        const rows = db.prepare('SELECT incurred_on, title, category, amount_inr, vendor, payment_mode, notes FROM expenses ORDER BY incurred_on DESC').all();
+        csv = toCsv(['incurred_on', 'title', 'category', 'amount_inr', 'vendor', 'payment_mode', 'notes'], rows);
+      } else if (type === 'suppliers') {
+        const rows = db.prepare('SELECT name, contact_person, email, phone, city, category, lead_time_days, status FROM suppliers ORDER BY id').all();
+        csv = toCsv(['name', 'contact_person', 'email', 'phone', 'city', 'category', 'lead_time_days', 'status'], rows);
+      } else if (type === 'returns') {
+        const rows = db.prepare('SELECT order_number, resolution, refund_amount_inr, status, reason, admin_note, created_at FROM returns ORDER BY id DESC').all();
+        csv = toCsv(['order_number', 'resolution', 'refund_amount_inr', 'status', 'reason', 'admin_note', 'created_at'], rows);
+      } else {
+        return sendError(res, 404, 'Unknown export type.');
+      }
+      setSecurityHeaders(res);
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="boond-${type}-${new Date().toISOString().slice(0, 10)}.csv"`,
+        'Cache-Control': 'no-store',
+      });
+      res.end(csv);
+      return;
     }
 
     return sendError(res, 404, 'Admin endpoint not found.');

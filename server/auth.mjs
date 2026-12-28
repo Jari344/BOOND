@@ -106,7 +106,7 @@ export function getSessionUser(db, req) {
 
   const tokenHash = hashToken(rawToken);
   const row = db.prepare(`
-    SELECT u.id, u.name, u.email, u.phone, u.role, u.created_at, s.id AS session_id, s.expires_at
+    SELECT u.id, u.name, u.email, u.phone, u.role, u.must_change_password, u.created_at, s.id AS session_id, s.expires_at
     FROM sessions s
     JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ?
@@ -123,6 +123,7 @@ export function getSessionUser(db, req) {
     email: row.email,
     phone: row.phone,
     role: row.role,
+    must_change_password: Boolean(row.must_change_password),
     created_at: row.created_at,
     token_hash: tokenHash,
   };

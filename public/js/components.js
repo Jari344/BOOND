@@ -1,12 +1,75 @@
 import { escapeHtml, formatINR, formatDate, renderStars } from './utils.js';
 
+export const COLLECTION_IDENTITY = [
+  {
+    slug: 'gamer-boond',
+    key: 'gamer',
+    num: '01',
+    name: 'GAMER BOOND',
+    shape: 'Gaming Controller',
+    tagline: 'Game On, Germs Gone!',
+    watermark: 'GAMER • PLAY',
+    colorDot: '#7776D8',
+    btnClass: 'btn--lemon',
+    icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="4"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><circle cx="15" cy="11" r="1"/><circle cx="17.5" cy="13" r="1"/></svg>',
+  },
+  {
+    slug: 'travel-boond',
+    key: 'travel',
+    num: '02',
+    name: 'TRAVEL BOOND',
+    shape: 'Indian Railway Ticket',
+    tagline: 'Safar Mein Safai!',
+    watermark: 'TRAVEL • SAFAR',
+    colorDot: '#FF851B',
+    btnClass: 'btn--primary',
+    icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="15" x2="12" y2="15"/></svg>',
+  },
+  {
+    slug: 'aqua-boond',
+    key: 'aqua',
+    num: '03',
+    name: 'AQUA BOOND',
+    shape: 'Water Bottle',
+    tagline: 'Freshness Har Pal!',
+    watermark: 'AQUA • FRESH',
+    colorDot: '#168BD2',
+    btnClass: 'btn--primary',
+    icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>',
+  },
+  {
+    slug: 'nature-boond',
+    key: 'nature',
+    num: '04',
+    name: 'NATURE BOOND',
+    shape: 'Leaf',
+    tagline: 'Prakriti Jaisi Taazgi!',
+    watermark: 'NATURE • LEAF',
+    colorDot: '#2F7D20',
+    btnClass: 'btn--primary',
+    icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg>',
+  },
+  {
+    slug: 'fashion-boond',
+    key: 'fashion',
+    num: '05',
+    name: 'FASHION BOOND',
+    shape: 'T-Shirt',
+    tagline: 'Style Bhi, Safai Bhi!',
+    watermark: 'FASHION • STYLE',
+    colorDot: '#7776D8',
+    btnClass: 'btn--primary',
+    icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/></svg>',
+  },
+];
+
 export function renderProductCard(product) {
   const hasSale = product.compare_at_price_inr > product.price_inr;
   const savePct = hasSale
     ? Math.round(((product.compare_at_price_inr - product.price_inr) / product.compare_at_price_inr) * 100)
     : 0;
   const stockBadge = product.stock <= 0
-    ? '<span class="stock-pill stock-pill--out">Out of stock</span>'
+    ? '<span class="stock-pill stock-pill--out">Sold out</span>'
     : product.stock <= product.low_stock_threshold
       ? `<span class="stock-pill stock-pill--low">Only ${product.stock} left</span>`
       : `<span class="stock-pill">${product.stock} in stock</span>`;
@@ -32,7 +95,7 @@ export function renderProductCard(product) {
           ${stockBadge}
         </div>
         <div class="product-card__actions">
-          <a href="/products/${encodeURIComponent(product.slug)}" data-link class="btn btn--ghost btn--sm">View Details</a>
+          <a href="/products/${encodeURIComponent(product.slug)}" data-link class="btn btn--ghost btn--sm">Details</a>
           <button type="button" class="btn btn--primary btn--sm" data-add-to-cart="${product.id}" ${product.stock <= 0 ? 'disabled' : ''}>
             ${product.stock <= 0 ? 'Sold Out' : 'Add to Cart'}
           </button>
@@ -42,32 +105,97 @@ export function renderProductCard(product) {
   `;
 }
 
+export function renderCollectionsLookbook(products) {
+  return COLLECTION_IDENTITY.map((meta, idx) => {
+    const product = products.find((p) => p.slug === meta.slug);
+    const flipped = idx % 2 === 1;
+    const bgDriftX = flipped ? 0.55 : -0.55;
+    const imgRot = flipped ? 10 : -10;
+    const imgUrl = product?.cutout_url || product?.image_url || `/assets/products/${meta.slug}-cut.png`;
+    const price = product ? formatINR(product.price_inr) : '₹79';
+    const mrp = product && product.compare_at_price_inr > product.price_inr ? formatINR(product.compare_at_price_inr) : '';
+    const stockText = !product
+      ? 'Available'
+      : product.stock <= 0
+        ? 'Out of Stock'
+        : product.stock <= product.low_stock_threshold
+          ? `Only ${product.stock} Left`
+          : `${product.stock} In Stock`;
+
+    return `
+      <article class="col-band col-band--${meta.key} ${flipped ? 'col-band--flip' : ''}" id="col-${meta.key}">
+        <div class="col-band__bg-type" aria-hidden="true" data-parallax-x="${bgDriftX}">
+          ${escapeHtml(meta.watermark)} • ${escapeHtml(meta.watermark)} • ${escapeHtml(meta.watermark)}
+        </div>
+
+        <div class="container col-band__grid">
+          <div class="col-band__visual">
+            <span class="col-band__num" aria-hidden="true" data-parallax="-0.2">${meta.num}</span>
+            <div class="col-band__ring" aria-hidden="true" data-parallax="0.18" data-parallax-rotate="25"></div>
+            <div class="col-band__ring col-band__ring--inner" aria-hidden="true" data-parallax="-0.22" data-parallax-rotate="-35"></div>
+            <a href="/products/${encodeURIComponent(meta.slug)}" data-link aria-label="Explore ${escapeHtml(meta.name)}" style="display:flex;justify-content:center;align-items:center">
+              <img
+                src="${escapeHtml(imgUrl)}"
+                alt="${escapeHtml(meta.name)} — ${escapeHtml(meta.shape)} pocket paper soap"
+                class="col-band__cutout"
+                loading="lazy"
+                data-parallax="-0.28"
+                data-parallax-rotate="${imgRot}"
+              />
+            </a>
+          </div>
+
+          <div class="col-band__copy reveal">
+            <div class="col-band__shape-badge">
+              ${meta.icon}
+              <span>Edition ${meta.num} • ${escapeHtml(meta.shape)}</span>
+            </div>
+            <h3 class="col-band__title">${escapeHtml(meta.name)}</h3>
+            <p class="col-band__tagline">${escapeHtml(meta.tagline)}</p>
+            <p class="col-band__desc">
+              ${escapeHtml(product?.short_description || `Uniquely shaped ${meta.shape.toLowerCase()} pocket case packing 50 ultra-thin, quick-dissolving paper soap sheets.`)}
+            </p>
+            <div class="col-band__price-row">
+              <span class="col-band__price">${price}</span>
+              ${mrp ? `<span class="col-band__mrp">${mrp}</span>` : ''}
+              <span class="col-band__stock">${escapeHtml(stockText)}</span>
+            </div>
+            <div class="col-band__actions">
+              <a href="/products/${encodeURIComponent(meta.slug)}" data-link class="btn ${meta.btnClass}">Explore Edition</a>
+              ${product ? `
+                <button type="button" class="btn btn--ghost" style="${meta.key === 'gamer' ? 'color:#fff;border-color:rgba(255,255,255,0.45)' : 'border-color:var(--col-ink);color:var(--col-ink)'}" data-add-to-cart="${product.id}" ${product.stock <= 0 ? 'disabled' : ''}>
+                  ${product.stock <= 0 ? 'Sold Out' : 'Add to Cart'}
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
 export function renderWhyFeatures() {
   const features = [
     {
-      title: 'Compact & Portable',
-      desc: 'Ultra-thin sheets tuck neatly into pockets, wallets, and pencil pouches.',
-      icon: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M9 6V4h6v2"/><line x1="4" y1="12" x2="20" y2="12"/></svg>',
-    },
-    {
-      title: 'Easy to Carry',
-      desc: 'Zero liquid spills. Solid dry format built for trains, metros, and flights.',
-      icon: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/><line x1="16" y1="8" x2="2" y2="22"/></svg>',
+      title: 'Portable Design',
+      desc: 'Ultra-thin sheets tuck neatly into pockets, wallets, sling bags, and college pouches.',
+      icon: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M9 6V4h6v2"/><line x1="4" y1="12" x2="20" y2="12"/></svg>',
     },
     {
       title: 'Creative Shapes',
-      desc: 'Controller, railway ticket, bottle, leaf & T-shirt designs you love showing off.',
-      icon: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>',
+      desc: 'Controller, railway ticket, water bottle, leaf & T-shirt designs crafted to spark joy.',
+      icon: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>',
     },
     {
-      title: 'Protective Packaging',
-      desc: 'Each edition comes in an individual moisture-resistant sleeve to keep sheets crisp.',
-      icon: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>',
+      title: 'Individual Protective Packaging',
+      desc: 'Each edition arrives inside its own moisture-resistant pocket sleeve keeping sheets crisp.',
+      icon: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>',
     },
     {
-      title: 'Everyday Convenience',
-      desc: 'Quick-dissolving sheets made for college, office desks, street food, and travel.',
-      icon: '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>',
+      title: 'Convenient Everyday Use',
+      desc: 'Zero liquid spills on trains, flights, desks, and café stops — dissolves cleanly in water.',
+      icon: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>',
     },
   ];
   return `
@@ -87,29 +215,29 @@ export const HOW_IT_WORKS_STEPS = [
   {
     num: 1,
     title: 'Take a sheet.',
-    desc: 'Open your BOOND case with dry fingers and slip out a single ultra-thin paper soap sheet.',
+    desc: 'Open your BOOND case with dry fingers and pull out one ultra-thin paper soap sheet.',
     badge: 'Step 01 • Pull Dry',
-    stageTitle: 'One Thin Sheet, Zero Mess',
-    stageDesc: 'Every sheet stays crisp and separate inside its protective pocket sleeve until you need it.',
-    visual: '<div class="soap-sheet-demo">BOOND<br/>SHEET</div>',
+    stageTitle: 'One Thin Sheet. Zero Mess.',
+    stageDesc: 'Every sheet stays crisp inside its protective pocket case until the moment you need it.',
+    visual: '<div class="soap-sheet-demo"><span>BOOND</span><span style="opacity:0.65;font-size:0.62rem">SHEET</span></div>',
   },
   {
     num: 2,
     title: 'Add water.',
-    desc: 'Hold the sheet on your palm and add a few drops of clean water under any tap or bottle.',
+    desc: 'Hold the sheet on your palm and add a few drops of clean water from any tap or bottle.',
     badge: 'Step 02 • Activate',
     stageTitle: 'Dissolves Into Smooth Lather',
-    stageDesc: 'Water softens the dry paper soap immediately — no bottles, no drips in your bag.',
+    stageDesc: 'Solid dry paper soap turns instantly into rich, gentle lather — zero bottle leaks.',
     visual: '<div class="bubble-cluster"><span></span><span></span><span></span><span></span></div>',
   },
   {
     num: 3,
     title: 'Wash your hands.',
-    desc: 'Rub your palms together gently for a fresh, comfortable wash and rinse clean with water.',
+    desc: 'Rub palms together gently, rinse clean with water, and carry on feeling fresh.',
     badge: 'Step 03 • Rinse Fresh',
     stageTitle: 'Fresh Hands Anywhere',
-    stageDesc: 'Quick, easy, and ready for the next stop on your journey.',
-    visual: '<div style="color:var(--boond-blue)"><svg width="88" height="88" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><path d="M9.5 14.5a3 3 0 0 0 3 2.5"/></svg></div>',
+    stageDesc: 'Ready for the next stop — college, commute, road trip, or café.',
+    visual: '<div style="color:var(--boond-navy)"><svg width="86" height="86" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/><path d="M9.5 14.5a3 3 0 0 0 3 2.5"/></svg></div>',
   },
 ];
 
@@ -125,6 +253,7 @@ export function renderHowItWorks() {
               <h3>${escapeHtml(s.title)}</h3>
               <p>${escapeHtml(s.desc)}</p>
             </div>
+            <span class="step-btn__arrow" aria-hidden="true">→</span>
           </button>
         `).join('')}
       </div>
@@ -167,7 +296,7 @@ export function renderReviewsSection(reviews, { showCta = true } = {}) {
       <div class="empty-state-box reveal">
         <span class="eyebrow">100% Genuine Reviews</span>
         <h3>No customer reviews posted yet</h3>
-        <p class="muted">We never display fake testimonials. Every review you see here is submitted by real BOOND customers.</p>
+        <p class="muted">We never display fake testimonials. Every review shown here comes from real BOOND customers.</p>
         ${showCta ? '<a href="/shop" data-link class="btn btn--primary btn--sm">Explore Editions &amp; Review</a>' : ''}
       </div>
     `;
@@ -179,10 +308,10 @@ export function renderReviewsSection(reviews, { showCta = true } = {}) {
           <div class="review-stars" aria-label="${r.rating} out of 5 stars">${renderStars(r.rating)}</div>
           ${r.title ? `<h4 style="margin-bottom:0.35rem">${escapeHtml(r.title)}</h4>` : ''}
           <p style="margin-bottom:0.5rem">${escapeHtml(r.comment)}</p>
-          ${r.product_name ? `<a href="/products/${encodeURIComponent(r.product_slug)}" data-link style="font-size:0.82rem;color:var(--boond-blue);font-weight:700">${escapeHtml(r.product_name)}</a>` : ''}
+          ${r.product_name ? `<a href="/products/${encodeURIComponent(r.product_slug)}" data-link style="font-size:0.8rem;color:var(--boond-periwinkle-dark);font-weight:700;text-transform:uppercase;letter-spacing:0.06em">${escapeHtml(r.product_name)}</a>` : ''}
           <div class="review-card__meta">
             <strong>${escapeHtml(r.author_name)}</strong>
-            <span>${r.is_verified_purchase ? '<span class="verified-tag">✓ Verified Buyer</span> • ' : ''}${formatDate(r.created_at)}</span>
+            <span>${r.is_verified_purchase ? '<span class="verified-tag">✓ Verified</span> • ' : ''}${formatDate(r.created_at)}</span>
           </div>
         </article>
       `).join('')}

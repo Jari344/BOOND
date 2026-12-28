@@ -82,6 +82,7 @@ try {
 
   const sitemap = await anon.req('/sitemap.xml');
   assert.equal(sitemap.status, 200);
+  assert.ok(sitemap.data.includes('/collections'));
   assert.ok(sitemap.data.includes('/products/gamer-boond'));
   assert.ok(sitemap.data.includes('/products/travel-boond'));
 
@@ -219,13 +220,27 @@ try {
   assert.equal(news.status, 201);
   console.log('7. Tracking privacy, verified review, contact & newsletter verified.');
 
-  // Admin login & full CRUD
+  // Admin login — MUST require password change on first login!
+  const NEW_ADMIN_PASS = 'NewStrong#Pass2026!';
   const admLogin = await admin.req('/api/auth/login', {
     method: 'POST',
     body: { email: ADMIN_EMAIL, password: ADMIN_PASS },
   });
   assert.equal(admLogin.status, 200);
   assert.equal(admLogin.data.user.role, 'admin');
+  assert.equal(admLogin.data.user.must_change_password, true, 'Initial admin must change temporary password');
+
+  const gatedDash = await admin.req('/api/admin/dashboard');
+  assert.equal(gatedDash.status, 403);
+  assert.equal(gatedDash.data.must_change_password, true);
+
+  // Changing password unlocks admin dashboard
+  const chgPass = await admin.req('/api/admin/change-password', {
+    method: 'POST',
+    body: { current_password: ADMIN_PASS, new_password: NEW_ADMIN_PASS },
+  });
+  assert.equal(chgPass.status, 200);
+  assert.equal(chgPass.data.user.must_change_password, false);
 
   const dash = await admin.req('/api/admin/dashboard');
   assert.equal(dash.status, 200);
@@ -291,7 +306,56 @@ try {
   const cpDel = await admin.req(`/api/admin/coupons/${cpCreate.data.coupon.id}`, { method: 'DELETE' });
   assert.equal(cpDel.status, 200);
 
-  console.log('8. Admin dashboard, upload validation, Product/Coupon CRUD, refund & CMS verified.');
+  // Suppliers, Packaging, Expenses, Shipping, Returns, Reports & CSV Export
+  const sup = await admin.req('/api/admin/suppliers', {
+    method: 'POST',
+    body: { name: 'Jaipur Pack Co.', contact_person: 'Aarav', phone: '9829012345', city: 'Jaipur', category: 'Packaging', lead_time_days: 5 },
+  });
+  assert.equal(sup.status, 201);
+
+  const pkg = await admin.req('/api/admin/packaging', {
+    method: 'POST',
+    body: { name: 'Aqua Bottle Sleeve', sku: 'PKG-AQU-1', category: 'Sleeve', unit: 'pcs', stock_qty: 500, reorder_level: 100, unit_cost_inr: 6.5, supplier_id: sup.data.supplier.id },
+  });
+  assert.equal(pkg.status, 201);
+
+  const exp = await admin.req('/api/admin/expenses', {
+    method: 'POST',
+    body: { title: 'Initial Sleeve Batch', category: 'Packaging', amount_inr: 3250, vendor: 'Jaipur Pack Co.' },
+  });
+  assert.equal(exp.status, 201);
+
+  const shipUpd = await admin.req(`/api/admin/orders/${ordRes.data.order.id}/status`, {
+    method: 'PATCH',
+    body: { status: 'Shipped', courier_name: 'Delhivery', tracking_number: 'DLV123456' },
+  });
+  assert.equal(shipUpd.status, 200);
+  assert.equal(shipUpd.data.order.courier_name, 'Delhivery');
+  assert.equal(shipUpd.data.order.tracking_number, 'DLV123456');
+
+  const retCreate = await admin.req('/api/admin/returns', {
+    method: 'POST',
+    body: { order_id: ordRes.data.order.id, reason: 'Outer box dented in transit', resolution: 'Replacement' },
+  });
+  assert.equal(retCreate.status, 201);
+
+  const rep = await admin.req('/api/admin/reports');
+  assert.equal(rep.status, 200);
+  assert.equal(rep.data.summary.total_expenses, 3250);
+  assert.equal(rep.data.summary.packaging_stock_value, 3250);
+
+  const csvOrders = await admin.req('/api/admin/export/orders');
+  assert.equal(csvOrders.status, 200);
+  assert.ok(csvOrders.data.includes('order_number'));
+  assert.ok(csvOrders.data.includes('DLV123456'));
+
+  // Clean up test rows
+  await admin.req(`/api/admin/returns/${retCreate.data.return_request.id}`, { method: 'DELETE' });
+  await admin.req(`/api/admin/expenses/${exp.data.expense.id}`, { method: 'DELETE' });
+  await admin.req(`/api/admin/packaging/${pkg.data.material.id}`, { method: 'DELETE' });
+  await admin.req(`/api/admin/suppliers/${sup.data.supplier.id}`, { method: 'DELETE' });
+
+  console.log('8. Admin security (forced password change), upload validation, full business CRUD, reports & CSV verified.');
   console.log('\n✅ ALL SMOKE TESTS PASSED SUCCESSFULLY!');
 } finally {
   child.kill('SIGTERM');

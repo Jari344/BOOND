@@ -15,18 +15,18 @@ body.is-admin {
   align-items: center;
   justify-content: center;
   padding: 1.5rem;
-  background: linear-gradient(155deg, var(--boond-cream) 0%, var(--boond-light-blue) 100%);
+  background: var(--boond-lemon);
 }
 .admin-login-card {
   width: min(440px, 100%);
-  background: #fff;
-  border-radius: var(--radius-xl);
+  background: var(--boond-cream);
+  border-radius: var(--radius-md);
   padding: 2.2rem 2rem;
-  box-shadow: var(--shadow-lg);
-  border: 1px solid var(--boond-border);
+  box-shadow: 8px 8px 0 var(--boond-navy);
+  border: 1.5px solid var(--boond-navy);
   text-align: center;
 }
-.admin-login-card img { height: 74px; width: auto; margin: 0 auto 1rem; }
+.admin-login-card img { height: 74px; width: auto; margin: 0 auto 1rem; mix-blend-mode: multiply; }
 
 .admin-shell {
   display: grid;

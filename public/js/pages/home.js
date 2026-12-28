@@ -1,220 +1,330 @@
 import { state } from '../store.js';
 import { escapeHtml } from '../utils.js';
 import {
-  renderProductCard,
-  renderWhyFeatures,
+  COLLECTION_IDENTITY,
+  renderCollectionsLookbook,
   renderHowItWorks,
   bindHowItWorks,
   renderReviewsSection,
-  renderFaqSection,
 } from '../components.js';
+
+function dropletSvg(color = '#168BD2', stroke = '#073B70') {
+  return `<svg viewBox="0 0 40 52" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M20 3C20 3 5 22.5 5 33.5C5 42.06 11.72 49 20 49C28.28 49 35 42.06 35 33.5C35 22.5 20 3 20 3Z" fill="${color}" fill-opacity="0.28" stroke="${stroke}" stroke-width="2"/>
+    <path d="M13 31C13 35.42 16 39 20 39" stroke="${stroke}" stroke-width="1.8" stroke-linecap="round"/>
+  </svg>`;
+}
 
 export function renderHomePage(container) {
   const s = state.settings || {};
-  const featured = state.products.filter((p) => p.is_featured);
-  const collection = featured.length ? featured : state.products;
+  const products = state.products || [];
+
+  const introSentence = 'NOT JUST SOAP. A LITTLE IDEA THAT GOES A LONG WAY.';
+  const introWordsHtml = introSentence.split(' ').map((w, i) => {
+    const cls = i === 3 || i === 4 ? 'scroll-word scroll-word--peri' : i === 8 || i === 9 ? 'scroll-word scroll-word--outline' : 'scroll-word';
+    return `<span class="${cls}">${escapeHtml(w)}</span>`;
+  }).join(' ');
+
+  const bySlug = (slug) => products.find((p) => p.slug === slug);
+  const aqua = bySlug('aqua-boond')?.cutout_url || '/assets/products/aqua-boond-cut.png';
+  const gamer = bySlug('gamer-boond')?.cutout_url || '/assets/products/gamer-boond-cut.png';
+  const travel = bySlug('travel-boond')?.cutout_url || '/assets/products/travel-boond-cut.png';
+  const nature = bySlug('nature-boond')?.cutout_url || '/assets/products/nature-boond-cut.png';
+  const fashion = bySlug('fashion-boond')?.cutout_url || '/assets/products/fashion-boond-cut.png';
 
   container.innerHTML = `
-    <!-- SECTION 1 — HERO (Parallax + Official Banner + Water Droplets) -->
-    <section class="hero">
-      <svg class="hero__arch" viewBox="0 0 800 320" fill="none" aria-hidden="true" data-parallax="0.08">
-        <path d="M20 300 H120 C120 205 210 175 260 185 C270 115 350 75 400 22 C450 75 530 115 540 185 C590 175 680 205 680 300 H780" stroke="#FF851B" stroke-width="10" stroke-linecap="round"/>
-      </svg>
-
-      <div class="droplet-layer" aria-hidden="true">
-        <span class="drop drop--1" data-parallax="-0.22"></span>
-        <span class="drop drop--2" data-parallax="0.18"></span>
-        <span class="drop drop--3" data-parallax="-0.16"></span>
-        <span class="drop drop--4" data-parallax="0.24"></span>
-        <span class="drop drop--5" data-parallax="-0.14"></span>
+    <!-- ==================== SECTION 1 — EDITORIAL LEMON HERO (5-LAYER PARALLAX) ==================== -->
+    <section class="ed-hero" id="hero">
+      <!-- Layer A: Background watermark (0.15x scroll speed) -->
+      <div class="ed-hero__bg-layer" aria-hidden="true" data-hero-parallax="0.15">
+        <span class="ed-hero__bg-word">BOOND</span>
       </div>
 
-      <div class="container hero__grid">
-        <div class="hero__copy">
-          <span class="hero__hindi">${escapeHtml(s.tagline_hi || 'छोटी सी बूंद, बड़ी सफ़ाई।')}</span>
-          <h1 class="hero__title">${escapeHtml(s.hero_heading || 'Safai Ab Har Shape Mein!')}</h1>
-          <p class="hero__subtitle">${escapeHtml(s.hero_subheading || 'Chhoti si BOOND, roz ki safai ka naya andaaz.')}</p>
-          <div class="hero__ctas">
-            <a href="#collection" class="btn btn--primary btn--lg" id="hero-explore-btn">Explore Products</a>
-            <a href="/shop" data-link class="btn btn--saffron btn--lg">Shop Now</a>
-          </div>
-          <div class="hero__highlights">
-            <span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg> Ultra Thin</span>
-            <span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg> Travel Friendly</span>
-            <span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="20 6 9 17 4 12"/></svg> 50 Sheets / Pack</span>
+      <!-- Layer B: Decorative thin outlined circles (mixed speeds & opposing directions) -->
+      <div class="ed-hero__orbit" aria-hidden="true">
+        <div class="orbit-ring orbit-ring--lg" data-hero-parallax="0.22" data-hero-rotate="24"></div>
+        <div class="orbit-ring orbit-ring--dash" data-hero-parallax="0.48" data-hero-rotate="-40"></div>
+        <div class="orbit-ring orbit-ring--sm" data-hero-parallax="0.30" data-hero-drift-x="48" data-hero-rotate="55"></div>
+        <div class="orbit-ring orbit-ring--xs" data-hero-parallax="1.22" data-hero-drift-x="-34"></div>
+        <span class="orbit-dot orbit-dot--1" data-hero-parallax="0.88" data-hero-drift-x="-28"></span>
+        <span class="orbit-dot orbit-dot--2" data-hero-parallax="0.25" data-hero-drift-x="36"></span>
+        <span class="orbit-dot orbit-dot--3" data-hero-parallax="1.18" data-hero-drift-x="22"></span>
+      </div>
+
+      <!-- Top micro editorial meta -->
+      <div class="container ed-hero__meta">
+        <span class="ed-hero__meta-pill"><i></i> Edition 01 — 05 / Pocket Paper Soap</span>
+        <span class="hindi-text" style="font-size:0.86rem;font-weight:700">${escapeHtml(s.tagline_hi || 'छोटी सी बूंद, बड़ी सफ़ाई।')}</span>
+      </div>
+
+      <!-- Central Layered Composition -->
+      <div class="container ed-hero__stage">
+        <!-- Layer C (Back): Oversized Solid + Outlined Typography behind product (0.35x) -->
+        <h1 class="ed-hero__type-back" aria-label="The future of clean is here">
+          <span class="ed-hero__line ed-hero__line--navy" data-hero-parallax="0.35" data-hero-drift-x="-55">THE FUTURE</span>
+          <span class="ed-hero__line ed-hero__line--periwinkle" data-hero-parallax="0.40" data-hero-drift-x="62">OF CLEAN</span>
+          <span class="ed-hero__line ed-hero__line--ghost-space">IS HERE</span>
+        </h1>
+
+        <!-- Layer D: Central Floating Product Composition (0.65x + rotation + scale) -->
+        <div class="ed-hero__product-wrap" data-hero-parallax="0.65" data-hero-rotate="9" data-hero-scale="0.09">
+          <div class="ed-hero__product-float">
+            <img src="${escapeHtml(gamer)}" alt="Gamer BOOND controller paper soap" class="ed-hero__side-cutout ed-hero__side-cutout--tl" data-hero-parallax="0.52" data-hero-drift-x="-42" data-base-rotate="-16" data-hero-rotate="-14" />
+            <img src="${escapeHtml(travel)}" alt="Travel BOOND ticket paper soap" class="ed-hero__side-cutout ed-hero__side-cutout--tr" data-hero-parallax="0.72" data-hero-drift-x="46" data-base-rotate="15" data-hero-rotate="16" />
+            <img src="${escapeHtml(aqua)}" alt="Aqua BOOND bottle shaped pocket paper soap" class="ed-hero__main-cutout" />
+            <img src="${escapeHtml(nature)}" alt="Nature BOOND leaf paper soap" class="ed-hero__side-cutout ed-hero__side-cutout--bl" data-hero-parallax="0.80" data-hero-drift-x="-32" data-base-rotate="10" data-hero-rotate="12" />
+            <img src="${escapeHtml(fashion)}" alt="Fashion BOOND t-shirt paper soap" class="ed-hero__side-cutout ed-hero__side-cutout--br" data-hero-parallax="0.58" data-hero-drift-x="36" data-base-rotate="-12" data-hero-rotate="-16" />
           </div>
         </div>
 
-        <div class="hero__visual">
-          <div class="hero__banner-card" data-parallax="0.1">
-            <img src="${escapeHtml(s.banner_url || '/assets/brand/banner.webp')}" alt="BOOND official brand banner — छोटी सी बूंद, बड़ी सफ़ाई।" />
-          </div>
-          <div class="hero__floating-badge" data-parallax="-0.08">
-            <i></i> ${escapeHtml(s.tagline_secondary || 'Har Shape Mein Safai.')}
+        <!-- Layer C (Front): Overlapping Outlined Transparent-Fill Typography (0.35x opposing drift) -->
+        <div class="ed-hero__type-front" aria-hidden="true">
+          <span class="ed-hero__line ed-hero__line--ghost-space">THE FUTURE</span>
+          <span class="ed-hero__line ed-hero__line--outline-peri" data-hero-parallax="0.40" data-hero-drift-x="62">OF CLEAN</span>
+          <span class="ed-hero__line ed-hero__line--outline" data-hero-parallax="0.32" data-hero-drift-x="-68">IS HERE</span>
+        </div>
+
+        <!-- Layer E: Foreground Decorative Water Droplets & Stamp (1.15x!) -->
+        <div class="ed-hero__fg-layer" aria-hidden="true">
+          <div class="fg-drop fg-drop--1" data-hero-parallax="1.15" data-hero-rotate="-18">${dropletSvg('#168BD2', '#073B70')}</div>
+          <div class="fg-drop fg-drop--2" data-hero-parallax="1.25" data-hero-rotate="22">${dropletSvg('#7776D8', '#073B70')}</div>
+          <div class="fg-drop fg-drop--3" data-hero-parallax="1.12" data-hero-rotate="-12">${dropletSvg('#FF851B', '#073B70')}</div>
+          <div class="fg-drop fg-drop--4" data-hero-parallax="1.18" data-hero-rotate="14">${dropletSvg('#168BD2', '#073B70')}</div>
+          <div class="fg-stamp" data-hero-parallax="1.15" data-hero-rotate="48" data-base-rotate="-8">
+            <span><strong>50</strong>Sheets<br/>Per Pack</span>
           </div>
         </div>
       </div>
 
-      <div class="hero__wave" aria-hidden="true">
-        <svg viewBox="0 0 1440 80" preserveAspectRatio="none">
-          <path d="M0,36 C240,86 480,-4 720,42 C960,88 1200,14 1440,48 L1440,80 L0,80 Z" fill="#FFFFFF"/>
-        </svg>
+      <!-- Bottom Copy & CTAs -->
+      <div class="container ed-hero__footer">
+        <div class="ed-hero__subcopy">
+          <p class="ed-hero__tagline">CHHOTI SI BOOND, BADI SAFAI.</p>
+          <p class="ed-hero__desc">${escapeHtml(s.hero_subheading || 'Discover a new way to carry everyday cleanliness. Different shapes, one fresh idea.')}</p>
+        </div>
+        <div class="ed-hero__ctas">
+          <a href="#collections" class="btn btn--primary btn--lg" id="hero-explore-btn">Explore Collection</a>
+          <a href="#intro" class="btn btn--outline btn--lg" id="hero-discover-btn">Discover BOOND</a>
+        </div>
       </div>
     </section>
 
-    <!-- SECTION 2 — MEET BOOND -->
-    <section class="section section--white">
-      <div class="container intro-grid">
-        <div class="intro-media reveal" data-parallax="0.06">
-          <img src="/assets/brand/product-collection.webp" alt="Complete BOOND shaped paper soap collection" loading="lazy" />
+    <!-- Editorial Marquee Strip -->
+    <div class="marquee-strip" aria-hidden="true">
+      <div class="marquee-track">
+        <span>GAMER BOOND</span><span class="sep">✦</span>
+        <span>TRAVEL BOOND</span><span class="sep">✦</span>
+        <span>AQUA BOOND</span><span class="sep">✦</span>
+        <span>NATURE BOOND</span><span class="sep">✦</span>
+        <span>FASHION BOOND</span><span class="sep">✦</span>
+        <span>CHHOTI SI BOOND, BADI SAFAI</span><span class="sep">✦</span>
+        <span>GAMER BOOND</span><span class="sep">✦</span>
+        <span>TRAVEL BOOND</span><span class="sep">✦</span>
+        <span>AQUA BOOND</span><span class="sep">✦</span>
+        <span>NATURE BOOND</span><span class="sep">✦</span>
+        <span>FASHION BOOND</span><span class="sep">✦</span>
+        <span>CHHOTI SI BOOND, BADI SAFAI</span><span class="sep">✦</span>
+      </div>
+    </div>
+
+    <!-- ==================== SECTION 2 — INTRODUCTION (Scroll-Lit Oversized Type) ==================== -->
+    <section class="section section--cream ed-intro" id="intro">
+      <div class="container">
+        <span class="kicker kicker--periwinkle">The Concept</span>
+        <h2 class="ed-intro__headline" data-scroll-words>
+          ${introWordsHtml}
+        </h2>
+
+        <div class="ed-intro__grid">
+          <div class="ed-intro__media" data-parallax="-0.16" data-parallax-rotate="-2">
+            <img src="/assets/brand/product-collection.webp" alt="Complete BOOND shaped paper soap collection" loading="lazy" />
+            <span class="ed-intro__media-cap">05 Iconic Pocket Shapes</span>
+          </div>
+
+          <div class="ed-intro__copy reveal">
+            <p style="font-size:1.2rem;font-weight:600;color:var(--boond-navy)">
+              ${escapeHtml(s.intro_text || 'BOOND brings a creative twist to everyday handwashing with uniquely shaped, portable paper soap products.')}
+            </p>
+            <p class="muted">
+              No leaky travel bottles. No dull packets hidden at the bottom of your bag. Just ultra-thin, quick-dissolving soap sheets tucked inside collectible cases shaped like the things young India actually carries and loves.
+            </p>
+            <div class="ed-intro__metrics">
+              <div class="ed-metric"><strong>50</strong><span>Sheets / Case</span></div>
+              <div class="ed-metric"><strong>05</strong><span>Signature Shapes</span></div>
+              <div class="ed-metric"><strong>0%</strong><span>Liquid Spills</span></div>
+              <div class="ed-metric"><strong>₹69+</strong><span>Pocket Pricing</span></div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:0.75rem">
+              <a href="/shop" data-link class="btn btn--primary">Shop All Editions</a>
+              <a href="/story" data-link class="btn btn--outline">Our Story</a>
+            </div>
+          </div>
         </div>
-        <div class="reveal">
-          <span class="eyebrow"><span class="eyebrow__dot"></span> Modern Indian Hygiene</span>
-          <h2 style="font-size:clamp(2rem,3.6vw,2.7rem);margin-bottom:0.85rem">${escapeHtml(s.intro_heading || 'Meet BOOND')}</h2>
-          <p style="font-size:1.08rem;color:var(--boond-ink);margin-bottom:1.1rem">
-            ${escapeHtml(s.intro_text || 'BOOND brings a creative twist to everyday handwashing with uniquely shaped, portable paper soap products.')}
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 3 — 5 SIGNATURE PRODUCT COLLECTIONS ==================== -->
+    <section id="collections">
+      <div class="ed-collections-head">
+        <div class="container">
+          <div class="ed-collections-head__row">
+            <div>
+              <span class="kicker kicker--saffron">Five Identities • One Fresh Idea</span>
+              <h2>Pick Your <span class="text-outline--navy">Shape.</span></h2>
+            </div>
+            <p class="muted" style="max-width:420px;margin:0">
+              Each BOOND edition carries its own colour, silhouette, and mood — all stocked live from our store database.
+            </p>
+          </div>
+          <div class="col-jump-strip">
+            ${COLLECTION_IDENTITY.map((c) => `
+              <a href="#col-${c.key}" class="col-jump-chip" data-scroll-target="#col-${c.key}">
+                <i style="background:${c.colorDot}"></i> ${escapeHtml(c.name)}
+              </a>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+
+      ${renderCollectionsLookbook(products)}
+    </section>
+
+    <!-- ==================== SECTION 4 — HOW IT WORKS ==================== -->
+    <section class="section ed-how">
+      <div class="container">
+        <div class="ed-how__head">
+          <div>
+            <span class="kicker">Simple Ritual</span>
+            <h2>Three Steps.<br/><span class="text-outline--navy">One Fresh Feeling.</span></h2>
+          </div>
+          <p style="max-width:360px;margin:0;color:var(--boond-navy);font-weight:500">
+            Select each step below to see how dry paper soap transforms into fresh lather anywhere.
           </p>
-          <p class="muted">
-            Slip a pocket-slim case into your jeans, backpack, laptop sleeve, or saree clutch. Zero liquid spills, no bulky bottles — just fresh everyday handwashing whenever you need it.
-          </p>
-          <div class="intro-stats">
-            <div class="intro-stat"><strong>50</strong><span>Sheets / Pack</span></div>
-            <div class="intro-stat"><strong>5</strong><span>Iconic Shapes</span></div>
-            <div class="intro-stat"><strong>₹69+</strong><span>Pocket Price</span></div>
-          </div>
-          <div style="margin-top:1.5rem">
-            <a href="/story" data-link class="btn btn--outline">Read Our Story</a>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- SECTION 3 — EXPLORE OUR COLLECTION (Database Driven) -->
-    <section class="section section--cream" id="collection">
-      <div class="container">
-        <div class="section-head reveal">
-          <span class="eyebrow eyebrow--saffron"><span class="eyebrow__dot"></span> Pick Your Shape</span>
-          <h2>Explore Our Collection</h2>
-          <p>Every edition packs 50 ultra-thin paper soap sheets inside an individual protective case. Live pricing and stock straight from our store.</p>
-        </div>
-
-        <div class="product-grid product-grid--home">
-          ${collection.map(renderProductCard).join('')}
-        </div>
-
-        <div style="text-align:center;margin-top:2.2rem" class="reveal">
-          <a href="/shop" data-link class="btn btn--primary">View Full Catalog &amp; Filters</a>
-        </div>
-      </div>
-    </section>
-
-    <!-- SECTION 4 — WHY BOOND? -->
-    <section class="section section--light">
-      <div class="container">
-        <div class="section-head reveal">
-          <span class="eyebrow">Everyday Essentials, Reimagined</span>
-          <h2>Why BOOND?</h2>
-          <p>Built for Indian commutes, campuses, road trips, and cafés — practical, neat, and genuinely fun to carry.</p>
-        </div>
-        ${renderWhyFeatures()}
-      </div>
-    </section>
-
-    <!-- SECTION 5 — INTERACTIVE HOW IT WORKS -->
-    <section class="section section--white">
-      <div class="container">
-        <div class="section-head reveal">
-          <span class="eyebrow eyebrow--saffron">Simple 3-Step Routine</span>
-          <h2>How It Works</h2>
-          <p>Click each step below to see how effortless everyday handwashing becomes with BOOND.</p>
         </div>
         ${renderHowItWorks()}
       </div>
     </section>
 
-    <!-- SECTION 6 — LARGE PARALLAX PRODUCT SHOWCASE -->
-    <section class="showcase">
-      <div class="droplet-layer" aria-hidden="true">
-        <span class="drop drop--1" data-parallax="-0.2" style="opacity:0.45"></span>
-        <span class="drop drop--3" data-parallax="0.22" style="opacity:0.38"></span>
-        <span class="drop drop--4" data-parallax="-0.15" style="opacity:0.35"></span>
-      </div>
-      <div class="container" style="position:relative;z-index:2">
-        <div class="section-head reveal" style="margin-bottom:2rem">
-          <span class="eyebrow" style="background:rgba(255,255,255,0.14);color:#FFD4A6">Different Styles • Same Freshness</span>
-          <h2 style="color:#fff">${escapeHtml(s.showcase_heading || 'Har Shape. Same Freshness.')}</h2>
-          <p style="color:rgba(255,255,255,0.82)">${escapeHtml(s.showcase_text || 'Carry the edition that matches your vibe — from late-night gaming to early-morning trains.')}</p>
-        </div>
-
-        <div class="showcase__floats">
-          ${state.products.slice(0, 5).map((p, i) => `
-            <a href="/products/${encodeURIComponent(p.slug)}" data-link class="showcase__cutout" data-parallax="${(i % 2 === 0 ? -0.09 : 0.09).toFixed(2)}">
-              <img src="${escapeHtml(p.cutout_url || p.image_url)}" alt="${escapeHtml(p.name)}" loading="lazy" />
-              <span>${escapeHtml(p.name)}</span>
-            </a>
-          `).join('')}
-        </div>
-
-        <div class="showcase__stage reveal">
-          <div class="showcase__lineup" data-parallax="0.06">
-            <img src="/assets/brand/product-lineup.webp" alt="All BOOND paper soap shapes lined up together" loading="lazy" style="width:100%;height:auto;display:block" />
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- SECTION 7 — BRAND STORY -->
-    <section class="section section--white">
-      <div class="container story-grid">
-        <div class="story-card reveal" data-parallax="-0.04">
-          <img src="/assets/brand/logo-nav.png" alt="BOOND official brand logo" class="story-card__logo" loading="lazy" />
-          <p class="story-quote">“${escapeHtml(s.tagline_hi || 'छोटी सी बूंद, बड़ी सफ़ाई।')}”</p>
-          <p class="muted" style="margin:1rem 0 0;font-size:0.92rem">
-            Designed with a nod to timeless Indian warmth — pairing the scalloped arch heritage mark with bold, modern pocket utility.
-          </p>
-        </div>
-        <div class="story-copy reveal">
-          <span class="eyebrow eyebrow--saffron"><span class="eyebrow__dot"></span> Our Story</span>
-          <h2 style="font-size:clamp(1.9rem,3.6vw,2.65rem);margin-bottom:1rem">${escapeHtml(s.story_heading || 'Ek Chhoti Si BOOND, Ek Naya Idea.')}</h2>
-          ${(Array.isArray(s.story_paragraphs) ? s.story_paragraphs : []).slice(0, 2).map((p) => `<p>${escapeHtml(p)}</p>`).join('')}
-          <div style="margin-top:1.3rem;display:flex;flex-wrap:wrap;gap:0.75rem">
-            <a href="/story" data-link class="btn btn--primary">Read Full Story</a>
-            <a href="/contact" data-link class="btn btn--ghost">Partner / Bulk Order</a>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- SECTION 8 — GENUINE CUSTOMER REVIEWS -->
+    <!-- ==================== SECTION 5 — WHY BOOND (Asymmetrical Editorial Layout) ==================== -->
     <section class="section section--cream">
+      <div class="container why-layout">
+        <div class="why-sticky">
+          <span class="kicker kicker--periwinkle">Designed For Real Life</span>
+          <h2>Why <span class="text-outline--periwinkle">BOOND</span><br/>Works Better.</h2>
+          <p class="muted" style="max-width:420px">
+            Thoughtfully engineered for Indian trains, campuses, street food stops, office desks, and long weekend drives.
+          </p>
+          <div class="why-lineup-frame" data-parallax="0.14" data-parallax-rotate="1.5">
+            <img src="/assets/brand/product-lineup.webp" alt="BOOND full shaped paper soap lineup" loading="lazy" />
+          </div>
+        </div>
+
+        <div class="why-list">
+          <div class="why-row reveal">
+            <span class="why-row__num">01</span>
+            <div>
+              <h3>Portable Design</h3>
+              <p>Featherlight and slimmer than a compact mirror. Slides effortlessly into denim pockets, card wallets, sling bags, and college pouches.</p>
+            </div>
+          </div>
+          <div class="why-row reveal">
+            <span class="why-row__num">02</span>
+            <div>
+              <h3>Creative Shapes</h3>
+              <p>From a deep-navy gaming controller to an iconic Indian railway ticket — everyday hygiene redesigned as something you actually enjoy carrying.</p>
+            </div>
+          </div>
+          <div class="why-row reveal">
+            <span class="why-row__num">03</span>
+            <div>
+              <h3>Individual Protective Packaging</h3>
+              <p>Every BOOND edition sits inside its own moisture-resistant protective sleeve so all 50 thin sheets stay crisp, flat, and dry until use.</p>
+            </div>
+          </div>
+          <div class="why-row reveal">
+            <span class="why-row__num">04</span>
+            <div>
+              <h3>Convenient Everyday Use</h3>
+              <p>Solid dry format means zero cabin-bag liquid hassles and zero spills. Pull one sheet, add water, rinse clean — anywhere, anytime.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SECTION 6 — BRAND STORY (Deep Navy Editorial Stage) ==================== -->
+    <section class="ed-story">
+      <div class="ed-story__watermark" aria-hidden="true" data-parallax-x="-0.45">SMALL DROP • BIG IDEA</div>
+
+      <div class="container ed-story__grid">
+        <div class="ed-story__copy reveal">
+          <span class="kicker kicker--lemon">Our Story</span>
+          <h2 class="ed-story__title">
+            Small Drop.<br/><span class="accent">Big Idea.</span>
+          </h2>
+          ${(Array.isArray(s.story_paragraphs) ? s.story_paragraphs : []).slice(0, 3).map((p) => `<p>${escapeHtml(p)}</p>`).join('')}
+          <div style="margin-top:1.8rem;display:flex;flex-wrap:wrap;gap:0.8rem">
+            <a href="/story" data-link class="btn btn--lemon">Read Full Story</a>
+            <a href="/contact" data-link class="btn btn--ghost" style="color:#fff;border-color:rgba(255,255,255,0.45)">Bulk / Gifting</a>
+          </div>
+        </div>
+
+        <div class="ed-story__visual">
+          <div class="ed-story__card" data-parallax="-0.18" data-parallax-rotate="2.5">
+            <img src="/assets/brand/logo-nav.png" alt="BOOND official brand mark" loading="lazy" />
+            <p class="ed-story__quote">“${escapeHtml(s.tagline_hi || 'छोटी सी बूंद, बड़ी सफ़ाई।')}”</p>
+            <p class="muted" style="margin:0;font-size:0.94rem">
+              Rooted in modern Indian warmth — uniting heritage scalloped arch geometry with bold, playful pocket utility.
+            </p>
+          </div>
+          <img src="${escapeHtml(aqua)}" alt="" class="ed-story__float-drop" aria-hidden="true" data-parallax="0.32" data-parallax-rotate="-16" loading="lazy" />
+        </div>
+      </div>
+    </section>
+
+    <!-- Genuine Customer Reviews Band (Real DB Only) -->
+    <section class="reviews-band">
       <div class="container">
-        <div class="section-head reveal">
-          <span class="eyebrow">Real Feedback</span>
-          <h2>Customer Reviews</h2>
-          <p>Only genuine customer reviews stored in our database appear here.</p>
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:1rem;margin-bottom:2rem">
+          <div>
+            <span class="kicker">Community Notes</span>
+            <h2 style="font-size:clamp(1.8rem,3.4vw,2.6rem);text-transform:uppercase;margin:0">Customer Reviews</h2>
+          </div>
+          <span class="muted" style="font-size:0.88rem">Only genuine reviews submitted by real buyers appear here.</span>
         </div>
         ${renderReviewsSection(state.reviews)}
       </div>
     </section>
 
-    <!-- SECTION 9 — FAQ -->
-    <section class="section section--light">
-      <div class="container">
-        <div class="section-head reveal">
-          <span class="eyebrow eyebrow--saffron">Got Questions?</span>
-          <h2>Frequently Asked Questions</h2>
-          <p>Everything you need to know about using, storing, and ordering BOOND.</p>
-        </div>
-        ${renderFaqSection(s.faq_items)}
+    <!-- ==================== SECTION 7 — FINAL CTA (Lemon Cream) ==================== -->
+    <section class="ed-cta">
+      <div class="ed-cta__circle" aria-hidden="true" data-parallax="0.16" data-parallax-scale="0.14"></div>
+      <img src="${escapeHtml(gamer)}" alt="" class="ed-cta__cut ed-cta__cut--l" aria-hidden="true" data-parallax="-0.3" data-parallax-rotate="-18" loading="lazy" />
+      <img src="${escapeHtml(travel)}" alt="" class="ed-cta__cut ed-cta__cut--r" aria-hidden="true" data-parallax="0.3" data-parallax-rotate="18" loading="lazy" />
+
+      <div class="container ed-cta__inner reveal">
+        <span class="kicker" style="justify-content:center">Ready To Carry Freshness?</span>
+        <h2 class="ed-cta__title">${escapeHtml(s.cta_heading || 'READY FOR A FRESH NEW IDEA?')}</h2>
+        <p class="ed-cta__sub">Free shipping across India on orders above ₹${Number(s.free_shipping_above_inr || 299)}. Pick your shape today.</p>
+        <a href="/shop" data-link class="btn btn--primary btn--lg">Shop BOOND</a>
       </div>
     </section>
   `;
 
   bindHowItWorks(container);
 
-  const exploreBtn = container.querySelector('#hero-explore-btn');
-  exploreBtn?.addEventListener('click', (e) => {
+  container.querySelector('#hero-explore-btn')?.addEventListener('click', (e) => {
     e.preventDefault();
-    container.querySelector('#collection')?.scrollIntoView({ behavior: 'smooth' });
+    container.querySelector('#collections')?.scrollIntoView({ behavior: 'smooth' });
+  });
+  container.querySelector('#hero-discover-btn')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    container.querySelector('#intro')?.scrollIntoView({ behavior: 'smooth' });
+  });
+  container.querySelectorAll('[data-scroll-target]').forEach((a) => {
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      container.querySelector(a.dataset.scrollTarget)?.scrollIntoView({ behavior: 'smooth' });
+    });
   });
 }
