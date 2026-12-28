@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # BOOND — Editorial Full-Stack D2C Platform
 
 > **छोटी सी बूंद, बड़ी सफ़ाई।** · *The Future of Clean Is Here.*
@@ -89,3 +90,6 @@ Verifies health, SEO/JSON-LD/sitemap/robots, storefront bootstrap, customer auth
 
 ## License
 Private brand asset & software for **BOOND**.
+=======
+# BOOND
+>>>>>>> 3cb94c1cb11614a63b53ae5bc614f77ccb135d98
