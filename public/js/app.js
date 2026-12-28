@@ -268,8 +268,10 @@ async function init() {
   try {
     await bootstrapStore();
   } catch (err) {
-    appEl.innerHTML = `<section class="section"><div class="container"><div class="empty-state-box"><h2>Unable to connect to store</h2><p class="muted">${escapeHtml(err.message)}</p></div></div></section>`;
-    return;
+    if (!window.location.pathname.startsWith('/admin')) {
+      appEl.innerHTML = `<section class="section"><div class="container"><div class="empty-state-box"><h2>Unable to connect to store</h2><p class="muted">${escapeHtml(err.message)}</p></div></div></section>`;
+      return;
+    }
   }
   initParallaxAndReveals();
   await renderRoute();

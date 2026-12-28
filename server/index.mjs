@@ -1075,7 +1075,7 @@ async function handleApi(req, res, url) {
       res,
       201,
       { user: { id: userId, name, email, phone, role: 'customer' } },
-      { 'Set-Cookie': buildSessionCookie(token) }
+      { 'Set-Cookie': buildSessionCookie(token, undefined, req) }
     );
   }
 
@@ -1090,18 +1090,21 @@ async function handleApi(req, res, url) {
     if (!user || !verifyPassword(password, user.password_hash)) {
       return sendError(res, 401, 'Invalid email or password.');
     }
+    if (body.admin_only && user.role !== 'admin') {
+      return sendError(res, 403, 'This account does not have admin privileges.');
+    }
     const token = createSession(db, user.id, req);
     return sendJson(
       res,
       200,
       { user: { id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role, must_change_password: Boolean(user.must_change_password) } },
-      { 'Set-Cookie': buildSessionCookie(token) }
+      { 'Set-Cookie': buildSessionCookie(token, undefined, req) }
     );
   }
 
   if (method === 'POST' && pathname === '/api/auth/logout') {
     destroySession(db, req);
-    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie() });
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie(req) });
   }
 
   if (method === 'GET' && pathname === '/api/auth/me') {
@@ -2166,7 +2169,7 @@ async function handleApi(req, res, url) {
         const rows = db.prepare('SELECT sku, name, shape_style, price_inr, compare_at_price_inr, stock, low_stock_threshold, sheet_count, is_active FROM products ORDER BY id').all();
         csv = toCsv(['sku', 'name', 'shape_style', 'price_inr', 'compare_at_price_inr', 'stock', 'low_stock_threshold', 'sheet_count', 'is_active'], rows);
       } else if (type === 'packaging') {
-        const rows = db.prepare('SELECT pm.sku, pm.name, pm.category, pm.unit, pm.stock_qty, pm.reorder_level, pm.unit_cost_inr, COALESCE(s.name, "") AS supplier_name FROM packaging_materials pm LEFT JOIN suppliers s ON s.id = pm.supplier_id ORDER BY pm.id').all();
+        const rows = db.prepare("SELECT pm.sku, pm.name, pm.category, pm.unit, pm.stock_qty, pm.reorder_level, pm.unit_cost_inr, COALESCE(s.name, '') AS supplier_name FROM packaging_materials pm LEFT JOIN suppliers s ON s.id = pm.supplier_id ORDER BY pm.id").all();
         csv = toCsv(['sku', 'name', 'category', 'unit', 'stock_qty', 'reorder_level', 'unit_cost_inr', 'supplier_name'], rows);
       } else if (type === 'expenses') {
         const rows = db.prepare('SELECT incurred_on, title, category, amount_inr, vendor, payment_mode, notes FROM expenses ORDER BY incurred_on DESC').all();
@@ -2221,7 +2224,8 @@ function serveFileSafe(res, baseDir, relPath, cacheHeader = 'public, max-age=864
 const server = http.createServer(async (req, res) => {
   try {
     const host = req.headers.host || `localhost:${config.port}`;
-    const url = new URL(req.url || '/', `http://${host}`);
+    const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+    const url = new URL(req.url || '/', `${proto}://${host}`);
     const pathname = decodeURIComponent(url.pathname);
 
     // 1. SEO Routes

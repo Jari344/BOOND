@@ -695,7 +695,7 @@ export function seedDatabase({ forceLogAdmin = false } = {}) {
     if (!exists) setSetting(k, v);
   }
 
-  // 5. Ensure at least one Admin user exists (never hardcode plain-text secret in source!)
+  // 5. Ensure at least one Admin user exists (never hardcode plain-text secret in source or print passwords to logs!)
   const adminExists = db.prepare("SELECT id, email FROM users WHERE role = 'admin' LIMIT 1").get();
   if (!adminExists) {
     let rawPassword = config.adminPassword;
@@ -710,7 +710,8 @@ export function seedDatabase({ forceLogAdmin = false } = {}) {
       VALUES (?, ?, '', ?, 'admin', 1)
     `).run(config.adminName, config.adminEmail, passwordHash);
 
-    if (generated || forceLogAdmin) {
+    const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+    if (generated && !config.isProd && !isServerless) {
       const noticePath = path.join(path.dirname(config.dbPath), '.admin-bootstrap.txt');
       fs.writeFileSync(
         noticePath,
@@ -720,11 +721,16 @@ export function seedDatabase({ forceLogAdmin = false } = {}) {
       console.log('====================================================');
       console.log(' BOOND Initial Admin Account Created');
       console.log(` Email:    ${config.adminEmail}`);
-      console.log(` Password: ${rawPassword}`);
-      console.log(` Saved to: ${noticePath} (gitignored)`);
-      console.log(' Please change or set ADMIN_PASSWORD in .env!');
+      console.log(` Saved to: ${noticePath} (gitignored, mode 0600)`);
+      console.log(' Set ADMIN_PASSWORD in .env for deterministic setup.');
       console.log('====================================================');
+    } else if (generated || forceLogAdmin) {
+      console.warn('[BOOND] Initial admin account created without ADMIN_PASSWORD configured. Set ADMIN_EMAIL and ADMIN_PASSWORD environment variables (and use a persistent database in production).');
     }
+  }
+
+  if (process.env.VERCEL) {
+    console.warn('[BOOND] Running on Vercel with local SQLite/filesystem paths. Sessions, products, orders, and uploads are NOT shared or persistent across serverless instances. Connect a persistent external database and object storage for production.');
   }
 }
 

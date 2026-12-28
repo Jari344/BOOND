@@ -34,6 +34,17 @@ let pendingBadge = 0;
 export async function renderAdminPage(container, navigate) {
   document.body.classList.add('is-admin');
 
+  // If storefront bootstrap failed on /admin, still check active session directly
+  if (!state.loaded) {
+    try {
+      const me = await api.get('/api/auth/me');
+      state.user = me.user || null;
+      notify();
+    } catch {
+      state.user = null;
+    }
+  }
+
   if (!state.user || state.user.role !== 'admin') {
     renderAdminLogin(container, navigate);
     return;
@@ -84,18 +95,22 @@ export async function renderAdminPage(container, navigate) {
   const switchTab = (tabId) => {
     activeTab = tabId;
     container.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === tabId));
-    loadTabContent(container.querySelector('#admin-content'));
+    loadTabContent(container.querySelector('#admin-content'), container, navigate);
   };
 
   container.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
   container.querySelector('#admin-logout-btn')?.addEventListener('click', async () => {
-    await api.post('/api/auth/logout');
+    try {
+      await api.post('/api/auth/logout');
+    } catch {
+      // Clear local state even if server logout fails
+    }
     state.user = null;
     notify();
     renderAdminLogin(container, navigate);
   });
 
-  await loadTabContent(container.querySelector('#admin-content'));
+  await loadTabContent(container.querySelector('#admin-content'), container, navigate);
 }
 
 function renderAdminLogin(container, navigate) {
@@ -106,10 +121,11 @@ function renderAdminLogin(container, navigate) {
         <h1>Admin Sign In</h1>
         <p class="muted" style="font-size:0.9rem;margin-bottom:1.35rem">Secure dashboard access for BOOND store administrators.</p>
         ${state.user && state.user.role !== 'admin' ? `<p style="color:var(--status-danger);font-size:0.86rem;background:var(--status-danger-bg);padding:0.6rem;border-radius:10px">Signed in as ${escapeHtml(state.user.email)} (customer). Please sign in with an admin account.</p>` : ''}
+        <p id="admin-login-error" role="alert" style="display:none;color:var(--status-danger);font-size:0.86rem;background:var(--status-danger-bg);padding:0.65rem;border-radius:10px;margin-bottom:0.9rem;text-align:left"></p>
         <form id="admin-login-form" style="text-align:left">
-          <div class="field"><label for="adm-email">Admin Email</label><input id="adm-email" name="email" type="email" required placeholder="you@boond.in" /></div>
-          <div class="field"><label for="adm-pass">Password</label><input id="adm-pass" name="password" type="password" required placeholder="••••••••" /></div>
-          <button type="submit" class="btn btn--primary btn--block btn--lg">Sign In to Console</button>
+          <div class="field"><label for="adm-email">Admin Email</label><input id="adm-email" name="email" type="email" autocomplete="username" required placeholder="you@boond.in" /></div>
+          <div class="field"><label for="adm-pass">Password</label><input id="adm-pass" name="password" type="password" autocomplete="current-password" required placeholder="••••••••" /></div>
+          <button type="submit" id="admin-login-submit" class="btn btn--primary btn--block btn--lg">Sign In to Console</button>
         </form>
         <div style="margin-top:1.15rem">
           <a href="/" data-link style="font-size:0.88rem;color:var(--boond-blue);font-weight:700">← Back to BOOND Store</a>
@@ -120,18 +136,27 @@ function renderAdminLogin(container, navigate) {
   container.querySelector('#admin-login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
+    const btn = container.querySelector('#admin-login-submit');
+    const errBox = container.querySelector('#admin-login-error');
+    if (errBox) { errBox.style.display = 'none'; errBox.textContent = ''; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Signing in...'; }
     try {
-      const res = await api.post('/api/auth/login', { email: f.email.value.trim(), password: f.password.value });
-      if (res.user.role !== 'admin') {
-        toast('This account does not have admin privileges.', 'error');
-        return;
+      const res = await api.post('/api/auth/login', {
+        email: f.email.value.trim(),
+        password: f.password.value,
+        admin_only: true,
+      });
+      if (!res.user || res.user.role !== 'admin') {
+        throw new Error('This account does not have admin privileges.');
       }
       state.user = res.user;
       notify();
       toast(res.user.must_change_password ? 'Please set a new password to continue.' : 'Welcome to BOOND Admin!', 'success');
       renderAdminPage(container, navigate);
     } catch (err) {
-      toast(err.message, 'error');
+      if (errBox) { errBox.textContent = err.message || 'Sign-in failed.'; errBox.style.display = 'block'; }
+      toast(err.message || 'Sign-in failed.', 'error');
+      if (btn) { btn.disabled = false; btn.textContent = 'Sign In to Console'; }
     }
   });
 }
@@ -159,7 +184,11 @@ function renderForcePasswordChange(container, navigate) {
     </div>
   `;
   container.querySelector('#fp-logout').addEventListener('click', async () => {
-    await api.post('/api/auth/logout');
+    try {
+      await api.post('/api/auth/logout');
+    } catch {
+      // Clear local state even if server logout fails
+    }
     state.user = null;
     notify();
     renderAdminLogin(container, navigate);
@@ -186,7 +215,7 @@ function renderForcePasswordChange(container, navigate) {
   });
 }
 
-async function loadTabContent(host) {
+async function loadTabContent(host, rootContainer, navigate) {
   host.innerHTML = '<p class="muted">Loading...</p>';
   try {
     if (activeTab === 'overview') return await renderOverviewTab(host);
@@ -204,10 +233,17 @@ async function loadTabContent(host) {
     if (activeTab === 'reports') return await renderReportsTab(host);
     if (activeTab === 'content') return await renderContentSettingsTab(host);
   } catch (err) {
+    if (err.status === 401) {
+      state.user = null;
+      notify();
+      toast('Your admin session expired. Please sign in again.', 'error');
+      renderAdminLogin(rootContainer || host.closest('.admin-shell')?.parentElement || host, navigate);
+      return;
+    }
     if (err.data?.must_change_password) {
       state.user = { ...(state.user || {}), must_change_password: true };
       notify();
-      renderForcePasswordChange(host.closest('.admin-shell')?.parentElement || host, () => {});
+      renderForcePasswordChange(rootContainer || host.closest('.admin-shell')?.parentElement || host, navigate);
       return;
     }
     host.innerHTML = `<div class="admin-panel"><p style="color:var(--status-danger)">${escapeHtml(err.message)}</p></div>`;
@@ -508,18 +544,22 @@ async function renderCustomersTab(host) {
   `;
   host.querySelectorAll('[data-cust-orders]').forEach((b) =>
     b.addEventListener('click', async () => {
-      const data = await api.get(`/api/admin/customer-orders?email=${encodeURIComponent(b.dataset.custOrders)}`);
-      openModal(
-        `Orders — ${b.dataset.custName}`,
-        data.orders.length
-          ? data.orders.map((o) => `
-              <div style="padding:0.65rem 0;border-bottom:1px solid var(--boond-border)">
-                <div style="display:flex;justify-content:space-between"><strong>${escapeHtml(o.order_number)}</strong><span class="badge badge--${escapeHtml(o.order_status)}">${escapeHtml(o.order_status)}</span></div>
-                <div class="muted" style="font-size:0.84rem">${formatDate(o.created_at)} • ${formatINR(o.total_inr)} • ${escapeHtml(o.payment_method)}</div>
-              </div>
-            `).join('')
-          : '<p class="muted">No orders yet.</p>'
-      );
+      try {
+        const data = await api.get(`/api/admin/customer-orders?email=${encodeURIComponent(b.dataset.custOrders)}`);
+        openModal(
+          `Orders — ${b.dataset.custName}`,
+          data.orders.length
+            ? data.orders.map((o) => `
+                <div style="padding:0.65rem 0;border-bottom:1px solid var(--boond-border)">
+                  <div style="display:flex;justify-content:space-between"><strong>${escapeHtml(o.order_number)}</strong><span class="badge badge--${escapeHtml(o.order_status)}">${escapeHtml(o.order_status)}</span></div>
+                  <div class="muted" style="font-size:0.84rem">${formatDate(o.created_at)} • ${formatINR(o.total_inr)} • ${escapeHtml(o.payment_method)}</div>
+                </div>
+              `).join('')
+            : '<p class="muted">No orders yet.</p>'
+        );
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     })
   );
 }
@@ -606,15 +646,23 @@ async function renderCouponsTab(host) {
   });
   host.querySelectorAll('[data-toggle-cp]').forEach((b) =>
     b.addEventListener('click', async () => {
-      await api.put(`/api/admin/coupons/${b.dataset.toggleCp}`, { is_active: b.dataset.active !== '1' });
-      renderCouponsTab(host);
+      try {
+        await api.put(`/api/admin/coupons/${b.dataset.toggleCp}`, { is_active: b.dataset.active !== '1' });
+        renderCouponsTab(host);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     })
   );
   host.querySelectorAll('[data-del-cp]').forEach((b) =>
     b.addEventListener('click', async () => {
       if (!confirm('Delete this coupon?')) return;
-      await api.del(`/api/admin/coupons/${b.dataset.delCp}`);
-      renderCouponsTab(host);
+      try {
+        await api.del(`/api/admin/coupons/${b.dataset.delCp}`);
+        renderCouponsTab(host);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     })
   );
 }
@@ -654,15 +702,23 @@ async function renderReviewsTab(host) {
   `;
   host.querySelectorAll('[data-rev-tog]').forEach((b) =>
     b.addEventListener('click', async () => {
-      await api.patch(`/api/admin/reviews/${b.dataset.revTog}`, { is_approved: b.dataset.app !== '1' });
-      renderReviewsTab(host);
+      try {
+        await api.patch(`/api/admin/reviews/${b.dataset.revTog}`, { is_approved: b.dataset.app !== '1' });
+        renderReviewsTab(host);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     })
   );
   host.querySelectorAll('[data-rev-del]').forEach((b) =>
     b.addEventListener('click', async () => {
       if (!confirm('Delete this review?')) return;
-      await api.del(`/api/admin/reviews/${b.dataset.revDel}`);
-      renderReviewsTab(host);
+      try {
+        await api.del(`/api/admin/reviews/${b.dataset.revDel}`);
+        renderReviewsTab(host);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     })
   );
 }
@@ -709,8 +765,12 @@ async function renderMessagesTab(host) {
   `;
   host.querySelectorAll('[data-msg-st]').forEach((sel) =>
     sel.addEventListener('change', async () => {
-      await api.patch(`/api/admin/messages/${sel.dataset.msgSt}`, { status: sel.value });
-      toast('Message status updated.', 'success');
+      try {
+        await api.patch(`/api/admin/messages/${sel.dataset.msgSt}`, { status: sel.value });
+        toast('Message status updated.', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     })
   );
 }

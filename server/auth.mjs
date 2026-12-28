@@ -61,7 +61,14 @@ export function parseCookies(cookieHeader) {
   return cookies;
 }
 
-export function buildSessionCookie(token, maxAgeSec = Math.floor(config.sessionTtlMs / 1000)) {
+export function isHttpsRequest(req = null) {
+  if (config.cookieSecure) return true;
+  if (!req) return false;
+  const proto = String(req.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https' || Boolean(req.socket?.encrypted);
+}
+
+export function buildSessionCookie(token, maxAgeSec = Math.floor(config.sessionTtlMs / 1000), req = null) {
   const attrs = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -69,12 +76,12 @@ export function buildSessionCookie(token, maxAgeSec = Math.floor(config.sessionT
     'SameSite=Lax',
     `Max-Age=${Math.max(0, maxAgeSec)}`,
   ];
-  if (config.cookieSecure) attrs.push('Secure');
+  if (isHttpsRequest(req)) attrs.push('Secure');
   return attrs.join('; ');
 }
 
-export function clearSessionCookie() {
-  return buildSessionCookie('', 0);
+export function clearSessionCookie(req = null) {
+  return buildSessionCookie('', 0, req);
 }
 
 // Simple fixed-window in-memory rate limiter for auth/contact endpoints

@@ -124,9 +124,13 @@ export async function renderPackagingTab(host) {
   host.querySelectorAll('[data-del-pkg]').forEach((b) =>
     b.addEventListener('click', async () => {
       if (!confirm('Delete this packaging material?')) return;
-      await api.del(`/api/admin/packaging/${b.dataset.delPkg}`);
-      toast('Material removed.', 'info');
-      renderPackagingTab(host);
+      try {
+        await api.del(`/api/admin/packaging/${b.dataset.delPkg}`);
+        toast('Material removed.', 'info');
+        renderPackagingTab(host);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     })
   );
 }
@@ -245,8 +249,12 @@ export async function renderSuppliersTab(host) {
   host.querySelectorAll('[data-del-sup]').forEach((b) =>
     b.addEventListener('click', async () => {
       if (!confirm('Delete this supplier?')) return;
-      await api.del(`/api/admin/suppliers/${b.dataset.delSup}`);
-      renderSuppliersTab(host);
+      try {
+        await api.del(`/api/admin/suppliers/${b.dataset.delSup}`);
+        renderSuppliersTab(host);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     })
   );
 }
@@ -434,8 +442,12 @@ export async function renderReturnsTab(host) {
   host.querySelectorAll('[data-del-ret]').forEach((b) =>
     b.addEventListener('click', async () => {
       if (!confirm('Delete this return record?')) return;
-      await api.del(`/api/admin/returns/${b.dataset.delRet}`);
-      renderReturnsTab(host);
+      try {
+        await api.del(`/api/admin/returns/${b.dataset.delRet}`);
+        renderReturnsTab(host);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     })
   );
 }
@@ -536,8 +548,12 @@ export async function renderExpensesTab(host) {
   host.querySelectorAll('[data-del-exp]').forEach((b) =>
     b.addEventListener('click', async () => {
       if (!confirm('Delete this expense?')) return;
-      await api.del(`/api/admin/expenses/${b.dataset.delExp}`);
-      renderExpensesTab(host);
+      try {
+        await api.del(`/api/admin/expenses/${b.dataset.delExp}`);
+        renderExpensesTab(host);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     })
   );
 }
