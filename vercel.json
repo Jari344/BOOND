@@ -1,0 +1,8 @@
+{
+  "functions": {
+    "api/index.mjs": { "includeFiles": "public/index.html" }
+  },
+  "rewrites": [
+    { "source": "/((?!assets/|css/|js/).*)", "destination": "/api/index" }
+  ]
+}
