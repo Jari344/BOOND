@@ -2,8 +2,9 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { config } from './config.mjs';
-import { db, seedDatabase, getSetting, setSetting, getAllSettings, formatProduct, recordStockMovement } from './db.mjs';
+import { db, activeUploadsDir, seedDatabase, getSetting, setSetting, getAllSettings, formatProduct, recordStockMovement } from './db.mjs';
 import {
   hashPassword, verifyPassword, createSession, destroySession,
   getSessionUser, buildSessionCookie, clearSessionCookie, checkRateLimit,
@@ -40,7 +41,17 @@ const MIME_TYPES = {
   '.xml': 'application/xml; charset=utf-8',
 };
 
-const indexTemplate = fs.readFileSync(path.join(config.publicDir, 'index.html'), 'utf8');
+function loadIndexTemplate() {
+  const candidates = [
+    path.join(config.publicDir, 'index.html'),
+    path.join(process.cwd(), 'public', 'index.html'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return fs.readFileSync(p, 'utf8');
+  }
+  throw new Error(`index.html not found (checked: ${candidates.join(', ')})`);
+}
+const indexTemplate = loadIndexTemplate();
 
 function setSecurityHeaders(res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1329,7 +1340,7 @@ async function handleApi(req, res, url) {
       const detected = detectImageType(fileBuf);
       if (!detected) return sendError(res, 400, 'Unsupported file format. Please upload PNG, JPG, WEBP, or GIF.');
       const filename = `boond-${Date.now()}-${crypto.randomBytes(5).toString('hex')}${detected.ext}`;
-      fs.writeFileSync(path.join(config.uploadsDir, filename), fileBuf);
+      fs.writeFileSync(path.join(activeUploadsDir, filename), fileBuf);
       return sendJson(res, 201, { url: `/uploads/${filename}`, filename, mime: detected.mime });
     }
 
@@ -2221,7 +2232,7 @@ function serveFileSafe(res, baseDir, relPath, cacheHeader = 'public, max-age=864
   return true;
 }
 
-const server = http.createServer(async (req, res) => {
+export async function handleRequest(req, res) {
   try {
     const host = req.headers.host || `localhost:${config.port}`;
     const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
@@ -2251,7 +2262,7 @@ const server = http.createServer(async (req, res) => {
     // 3. Uploaded media
     if (pathname.startsWith('/uploads/')) {
       const file = pathname.slice('/uploads/'.length);
-      if (serveFileSafe(res, config.uploadsDir, file, 'public, max-age=604800')) return;
+      if (serveFileSafe(res, activeUploadsDir, file, 'public, max-age=604800')) return;
       res.writeHead(404);
       res.end('Not found');
       return;
@@ -2284,8 +2295,13 @@ const server = http.createServer(async (req, res) => {
       res.end();
     }
   }
-});
+}
 
-server.listen(config.port, config.host, () => {
-  console.log(`BOOND E-Commerce running at http://localhost:${config.port}`);
-});
+export const server = http.createServer(handleRequest);
+
+const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMainModule && !process.env.VERCEL) {
+  server.listen(config.port, config.host, () => {
+    console.log(`BOOND E-Commerce running at http://localhost:${config.port}`);
+  });
+}

@@ -6,10 +6,38 @@ import { config } from './config.mjs';
 import { hashPassword } from './auth.mjs';
 import { safeJsonParse } from './validators.mjs';
 
-fs.mkdirSync(path.dirname(config.dbPath), { recursive: true });
-fs.mkdirSync(config.uploadsDir, { recursive: true });
+let activeDbPath = config.dbPath;
+let activeUploadsDir = config.uploadsDir;
 
-export const db = new DatabaseSync(config.dbPath);
+try {
+  fs.mkdirSync(path.dirname(activeDbPath), { recursive: true });
+  fs.mkdirSync(activeUploadsDir, { recursive: true });
+} catch (err) {
+  if (process.env.VERCEL && (err?.code === 'EROFS' || err?.code === 'EACCES' || err?.code === 'EPERM')) {
+    console.warn(`[BOOND] Path not writable on Vercel (${err.code}); falling back to /tmp storage.`);
+    activeDbPath = '/tmp/boond.db';
+    activeUploadsDir = '/tmp/uploads';
+    fs.mkdirSync(path.dirname(activeDbPath), { recursive: true });
+    fs.mkdirSync(activeUploadsDir, { recursive: true });
+  } else {
+    throw err;
+  }
+}
+
+let dbInstance;
+try {
+  dbInstance = new DatabaseSync(activeDbPath);
+} catch (err) {
+  if (process.env.VERCEL && activeDbPath !== '/tmp/boond.db') {
+    console.warn(`[BOOND] Failed to open SQLite at configured path (${err?.code || err?.message}); falling back to /tmp/boond.db.`);
+    activeDbPath = '/tmp/boond.db';
+    dbInstance = new DatabaseSync(activeDbPath);
+  } else {
+    throw err;
+  }
+}
+export const db = dbInstance;
+export { activeDbPath, activeUploadsDir };
 
 // Enable strict integrity & WAL performance
 db.exec('PRAGMA journal_mode = WAL;');
@@ -712,7 +740,7 @@ export function seedDatabase({ forceLogAdmin = false } = {}) {
 
     const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
     if (generated && !config.isProd && !isServerless) {
-      const noticePath = path.join(path.dirname(config.dbPath), '.admin-bootstrap.txt');
+      const noticePath = path.join(path.dirname(activeDbPath), '.admin-bootstrap.txt');
       fs.writeFileSync(
         noticePath,
         `BOOND Admin Bootstrap Credentials (delete this file after changing password!)\nEmail: ${config.adminEmail}\nPassword: ${rawPassword}\nCreated: ${new Date().toISOString()}\n`,
