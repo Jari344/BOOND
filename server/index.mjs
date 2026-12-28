@@ -1,0 +1,1473 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { config } from './config.mjs';
+import { db, seedDatabase, getSetting, setSetting, getAllSettings, formatProduct } from './db.mjs';
+import {
+  hashPassword, verifyPassword, createSession, destroySession,
+  getSessionUser, buildSessionCookie, clearSessionCookie, checkRateLimit,
+} from './auth.mjs';
+import {
+  cleanStr, cleanMultiline, isValidEmail, isValidIndianPhone, normalizeIndianPhone,
+  isValidPincode, toPositiveInt, toMoney, slugify, safeJsonParse, detectImageType,
+  isValidUrlOrPath, ORDER_STATUSES,
+} from './validators.mjs';
+import {
+  createPaymentIntent, verifyPaymentSignature, simulateTestGatewayCallback, generateRefundId,
+} from './payment.mjs';
+import { buildSeoPayload, injectSeoHtml, buildSitemapXml, buildRobotsTxt } from './seo.mjs';
+
+// Initialize DB & seed idempotently on boot
+seedDatabase();
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+};
+
+const indexTemplate = fs.readFileSync(path.join(config.publicDir, 'index.html'), 'utf8');
+
+function setSecurityHeaders(res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+}
+
+function sendJson(res, status, data, extraHeaders = {}) {
+  setSecurityHeaders(res);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(JSON.stringify(data));
+}
+
+function sendError(res, status, message, details = null) {
+  const payload = { error: message };
+  if (details) payload.details = details;
+  sendJson(res, status, payload);
+}
+
+function readBodyBuffer(req, maxBytes = 6 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(Object.assign(new Error('Request body too large'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJson(req, maxBytes = 1024 * 1024) {
+  const buf = await readBodyBuffer(req, maxBytes);
+  if (!buf.length) return {};
+  try {
+    return JSON.parse(buf.toString('utf8'));
+  } catch {
+    throw Object.assign(new Error('Invalid JSON payload'), { status: 400 });
+  }
+}
+
+function getClientIp(req) {
+  return String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'local').split(',')[0].trim();
+}
+
+function fetchProductBySlug(slug, includeInactive = false) {
+  const row = db.prepare(`
+    SELECT p.*, c.name AS category_name, c.slug AS category_slug,
+           (SELECT AVG(rating) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS rating_avg,
+           (SELECT COUNT(*) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS review_count
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    WHERE p.slug = ? ${includeInactive ? '' : 'AND p.is_active = 1'}
+  `).get(slug);
+  return formatProduct(row);
+}
+
+function resolveItemPrice(product, variantLabel) {
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  if (variantLabel && variants.length > 0) {
+    const match = variants.find((v) => v.label === variantLabel);
+    if (match && Number.isFinite(Number(match.price_inr)) && Number(match.price_inr) >= 0) {
+      return { price: Number(match.price_inr), label: match.label };
+    }
+  }
+  return { price: Number(product.price_inr), label: variantLabel || (variants[0]?.label ?? 'Standard Pack') };
+}
+
+function validateAndComputeCoupon(codeRaw, subtotal) {
+  const code = cleanStr(codeRaw, 40).toUpperCase();
+  if (!code) return { valid: false, error: 'Please enter a coupon code.' };
+  const c = db.prepare('SELECT * FROM coupons WHERE UPPER(code) = ?').get(code);
+  if (!c || !c.is_active) return { valid: false, error: 'Invalid or inactive coupon code.' };
+  if (c.expires_at) {
+    const exp = new Date(c.expires_at);
+    if (!Number.isNaN(exp.getTime()) && exp.getTime() < Date.now()) {
+      return { valid: false, error: 'This coupon has expired.' };
+    }
+  }
+  if (c.usage_limit > 0 && c.used_count >= c.usage_limit) {
+    return { valid: false, error: 'This coupon has reached its usage limit.' };
+  }
+  if (subtotal < Number(c.min_order_inr || 0)) {
+    return { valid: false, error: `Minimum order of ₹${Number(c.min_order_inr).toFixed(0)} required for ${c.code}.` };
+  }
+  let discount = 0;
+  if (c.type === 'PERCENT') {
+    discount = Math.round(((subtotal * Number(c.value)) / 100) * 100) / 100;
+    if (Number(c.max_discount_inr) > 0) discount = Math.min(discount, Number(c.max_discount_inr));
+  } else {
+    discount = Math.min(subtotal, Number(c.value));
+  }
+  discount = Math.max(0, Math.min(subtotal, Math.round(discount * 100) / 100));
+  return {
+    valid: true,
+    coupon: {
+      id: c.id,
+      code: c.code,
+      description: c.description,
+      type: c.type,
+      value: Number(c.value),
+      min_order_inr: Number(c.min_order_inr),
+      max_discount_inr: Number(c.max_discount_inr || 0),
+    },
+    discount_inr: discount,
+  };
+}
+
+function quoteCartServerSide(itemsInput, couponCode = '') {
+  if (!Array.isArray(itemsInput)) return { items: [], subtotal_inr: 0, discount_inr: 0, shipping_inr: 0, total_inr: 0, errors: [] };
+  const flatShipping = Number(getSetting('shipping_flat_inr', 49));
+  const freeAbove = Number(getSetting('free_shipping_above_inr', 299));
+
+  const resolvedItems = [];
+  const errors = [];
+  let subtotal = 0;
+
+  for (const raw of itemsInput.slice(0, 50)) {
+    const productId = toPositiveInt(raw.product_id || raw.productId, 0);
+    const qty = toPositiveInt(raw.quantity, 0, 50);
+    if (!productId || qty <= 0) continue;
+
+    const row = db.prepare('SELECT * FROM products WHERE id = ? AND is_active = 1').get(productId);
+    if (!row) {
+      errors.push(`A product in your cart is no longer available.`);
+      continue;
+    }
+    const product = formatProduct(row);
+    if (product.stock < qty) {
+      errors.push(`Only ${product.stock} unit(s) of ${product.name} left in stock.`);
+    }
+    const variant = resolveItemPrice(product, cleanStr(raw.variant_label || raw.variantLabel, 80));
+    const lineTotal = Math.round(variant.price * qty * 100) / 100;
+    subtotal += lineTotal;
+    resolvedItems.push({
+      product_id: product.id,
+      slug: product.slug,
+      name: product.name,
+      shape_style: product.shape_style,
+      image_url: product.image_url,
+      variant_label: variant.label,
+      unit_price_inr: variant.price,
+      quantity: qty,
+      stock: product.stock,
+      line_total_inr: lineTotal,
+    });
+  }
+
+  subtotal = Math.round(subtotal * 100) / 100;
+  let discount = 0;
+  let appliedCoupon = null;
+  let couponError = '';
+
+  if (couponCode && subtotal > 0) {
+    const res = validateAndComputeCoupon(couponCode, subtotal);
+    if (res.valid) {
+      discount = res.discount_inr;
+      appliedCoupon = res.coupon;
+    } else {
+      couponError = res.error;
+    }
+  }
+
+  const afterDiscount = Math.max(0, subtotal - discount);
+  const shipping = resolvedItems.length === 0 ? 0 : (afterDiscount >= freeAbove ? 0 : flatShipping);
+  const total = Math.round((afterDiscount + shipping) * 100) / 100;
+
+  return {
+    items: resolvedItems,
+    subtotal_inr: subtotal,
+    discount_inr: discount,
+    shipping_inr: shipping,
+    free_shipping_above_inr: freeAbove,
+    flat_shipping_inr: flatShipping,
+    amount_for_free_shipping: Math.max(0, Math.round((freeAbove - afterDiscount) * 100) / 100),
+    total_inr: total,
+    coupon: appliedCoupon,
+    coupon_error: couponError,
+    errors,
+  };
+}
+
+function generateOrderNumber() {
+  const d = new Date();
+  const y = String(d.getFullYear()).slice(-2);
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `BND-${y}${m}${day}-${rand}`;
+}
+
+function fetchOrderFull(orderId) {
+  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  if (!order) return null;
+  const items = db.prepare('SELECT * FROM order_items WHERE order_id = ? ORDER BY id').all(order.id);
+  const history = db.prepare('SELECT status, note, created_at FROM order_status_history WHERE order_id = ? ORDER BY id').all(order.id);
+  const payment = db.prepare('SELECT provider, provider_order_id, provider_payment_id, amount_inr, currency, status, signature_verified, refund_id, created_at, updated_at FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1').get(order.id);
+  return { ...order, items, history, payment: payment || null };
+}
+
+function parseMultipartUpload(buffer, contentType) {
+  const m = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+  if (!m) return null;
+  const boundary = `--${(m[1] || m[2]).trim()}`;
+  const parts = buffer.toString('latin1').split(boundary);
+  for (const part of parts) {
+    if (!part.includes('Content-Disposition:') || !part.includes('filename=')) continue;
+    const headerEnd = part.indexOf('\r\n\r\n');
+    if (headerEnd < 0) continue;
+    const bodyLatin1 = part.slice(headerEnd + 4);
+    const trimmed = bodyLatin1.endsWith('\r\n') ? bodyLatin1.slice(0, -2) : bodyLatin1;
+    return Buffer.from(trimmed, 'latin1');
+  }
+  return null;
+}
+
+function getPublicSettings() {
+  const all = getAllSettings();
+  return {
+    store_name: all.store_name || 'BOOND',
+    tagline_hi: all.tagline_hi || 'छोटी सी बूंद, बड़ी सफ़ाई।',
+    tagline_secondary: all.tagline_secondary || 'Har Shape Mein Safai.',
+    logo_url: all.logo_url || '/assets/brand/logo-nav.png',
+    banner_url: all.banner_url || '/assets/brand/banner.webp',
+    currency: all.currency || 'INR',
+    currency_symbol: all.currency_symbol || '₹',
+    shipping_flat_inr: Number(all.shipping_flat_inr ?? 49),
+    free_shipping_above_inr: Number(all.free_shipping_above_inr ?? 299),
+    cod_enabled: Boolean(all.cod_enabled ?? true),
+    online_payment_test_enabled: Boolean(all.online_payment_test_enabled ?? true),
+    payment_mode: config.paymentMode,
+    promo_bar_text: all.promo_bar_text || '',
+    hero_heading: all.hero_heading || 'Safai Ab Har Shape Mein!',
+    hero_subheading: all.hero_subheading || 'Chhoti si BOOND, roz ki safai ka naya andaaz.',
+    intro_heading: all.intro_heading || 'Meet BOOND',
+    intro_text: all.intro_text || '',
+    showcase_heading: all.showcase_heading || 'Har Shape. Same Freshness.',
+    showcase_text: all.showcase_text || '',
+    story_heading: all.story_heading || 'Ek Chhoti Si BOOND, Ek Naya Idea.',
+    story_paragraphs: Array.isArray(all.story_paragraphs) ? all.story_paragraphs : [],
+    faq_items: Array.isArray(all.faq_items) ? all.faq_items : [],
+    contact_email: all.contact_email || 'hello@boond.in',
+    contact_phone: all.contact_phone || '',
+    whatsapp_number: all.whatsapp_number || '',
+    business_address: all.business_address || '',
+    social_links: all.social_links || {},
+    analytics_measurement_id: all.analytics_measurement_id || '',
+    featured_product_slugs: Array.isArray(all.featured_product_slugs) ? all.featured_product_slugs : [],
+  };
+}
+
+function listProducts({ category = '', search = '', featured = false, sort = 'featured', includeInactive = false } = {}) {
+  const where = [];
+  const params = [];
+  if (!includeInactive) where.push('p.is_active = 1');
+  if (category) {
+    where.push('c.slug = ?');
+    params.push(category);
+  }
+  if (featured) where.push('p.is_featured = 1');
+  if (search) {
+    where.push('(p.name LIKE ? OR p.short_description LIKE ? OR p.shape_style LIKE ? OR p.sku LIKE ?)');
+    const like = `%${search}%`;
+    params.push(like, like, like, like);
+  }
+
+  const orderMap = {
+    featured: 'p.is_featured DESC, p.id ASC',
+    price_asc: 'p.price_inr ASC, p.id ASC',
+    price_desc: 'p.price_inr DESC, p.id ASC',
+    newest: 'p.created_at DESC, p.id DESC',
+    name: 'p.name ASC',
+  };
+  const orderBy = orderMap[sort] || orderMap.featured;
+  const sql = `
+    SELECT p.*, c.name AS category_name, c.slug AS category_slug,
+           (SELECT AVG(rating) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS rating_avg,
+           (SELECT COUNT(*) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS review_count
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    ORDER BY ${orderBy}
+  `;
+  return db.prepare(sql).all(...params).map(formatProduct);
+}
+
+async function handleApi(req, res, url) {
+  const { pathname, searchParams } = url;
+  const method = req.method || 'GET';
+  const ip = getClientIp(req);
+  const currentUser = getSessionUser(db, req);
+
+  const requireAuth = () => {
+    if (!currentUser) {
+      sendError(res, 401, 'Please sign in to continue.');
+      return false;
+    }
+    return true;
+  };
+  const requireAdmin = () => {
+    if (!currentUser) {
+      sendError(res, 401, 'Admin sign-in required.');
+      return false;
+    }
+    if (currentUser.role !== 'admin') {
+      sendError(res, 403, 'Forbidden: Admin access required.');
+      return false;
+    }
+    return true;
+  };
+
+  // --- Health ---
+  if (method === 'GET' && pathname === '/api/health') {
+    const dbCheck = db.prepare('SELECT 1 AS ok').get();
+    return sendJson(res, 200, { status: 'ok', db: dbCheck.ok === 1, timestamp: new Date().toISOString() });
+  }
+
+  // --- Storefront bootstrap ---
+  if (method === 'GET' && pathname === '/api/storefront') {
+    const settings = getPublicSettings();
+    const categories = db.prepare('SELECT id, name, slug, description, sort_order FROM categories ORDER BY sort_order, name').all();
+    const products = listProducts({ sort: 'featured' });
+    const reviews = db.prepare(`
+      SELECT r.id, r.product_id, p.name AS product_name, p.slug AS product_slug,
+             r.author_name, r.rating, r.title, r.comment, r.is_verified_purchase, r.created_at
+      FROM reviews r
+      JOIN products p ON p.id = r.product_id
+      WHERE r.is_approved = 1 AND p.is_active = 1
+      ORDER BY r.created_at DESC
+      LIMIT 12
+    `).all();
+    return sendJson(res, 200, {
+      settings,
+      categories,
+      products,
+      reviews,
+      user: currentUser ? { id: currentUser.id, name: currentUser.name, email: currentUser.email, phone: currentUser.phone, role: currentUser.role } : null,
+    });
+  }
+
+  // --- Products ---
+  if (method === 'GET' && pathname === '/api/products') {
+    const products = listProducts({
+      category: cleanStr(searchParams.get('category') || '', 80),
+      search: cleanStr(searchParams.get('search') || '', 120),
+      featured: searchParams.get('featured') === '1' || searchParams.get('featured') === 'true',
+      sort: cleanStr(searchParams.get('sort') || 'featured', 30),
+    });
+    return sendJson(res, 200, { products });
+  }
+
+  const prodMatch = pathname.match(/^\/api\/products\/([^/]+)$/);
+  if (method === 'GET' && prodMatch) {
+    const slug = decodeURIComponent(prodMatch[1]);
+    const product = fetchProductBySlug(slug, false);
+    if (!product) return sendError(res, 404, 'Product not found.');
+    const reviews = db.prepare(`
+      SELECT id, author_name, rating, title, comment, is_verified_purchase, created_at
+      FROM reviews WHERE product_id = ? AND is_approved = 1
+      ORDER BY created_at DESC
+    `).all(product.id);
+    const related = listProducts({ sort: 'featured' }).filter((p) => p.id !== product.id).slice(0, 4);
+    return sendJson(res, 200, { product, reviews, related });
+  }
+
+  // --- Submit genuine review ---
+  const revMatch = pathname.match(/^\/api\/products\/([^/]+)\/reviews$/);
+  if (method === 'POST' && revMatch) {
+    if (!checkRateLimit(`review:${ip}`, 10, 60_000)) {
+      return sendError(res, 429, 'Too many review submissions. Please wait a moment.');
+    }
+    const slug = decodeURIComponent(revMatch[1]);
+    const product = fetchProductBySlug(slug, false);
+    if (!product) return sendError(res, 404, 'Product not found.');
+    const body = await readJson(req);
+    const authorName = cleanStr(currentUser?.name || body.author_name, 80);
+    const authorEmail = cleanStr(currentUser?.email || body.author_email, 120).toLowerCase();
+    const rating = Math.min(5, Math.max(1, toPositiveInt(body.rating, 0, 5)));
+    const title = cleanStr(body.title, 120);
+    const comment = cleanMultiline(body.comment, 1200);
+    if (!authorName || authorName.length < 2) return sendError(res, 400, 'Please provide your name.');
+    if (!rating) return sendError(res, 400, 'Please select a star rating (1–5).');
+    if (!comment || comment.length < 10) return sendError(res, 400, 'Please share at least 10 characters in your review.');
+
+    // Check if verified purchase
+    let isVerified = 0;
+    if (currentUser) {
+      const bought = db.prepare(`
+        SELECT 1 FROM orders o
+        JOIN order_items oi ON oi.order_id = o.id
+        WHERE (o.user_id = ? OR LOWER(o.customer_email) = ?) AND oi.product_id = ?
+          AND o.order_status NOT IN ('Cancelled')
+        LIMIT 1
+      `).get(currentUser.id, currentUser.email.toLowerCase(), product.id);
+      if (bought) isVerified = 1;
+    } else if (authorEmail && isValidEmail(authorEmail)) {
+      const bought = db.prepare(`
+        SELECT 1 FROM orders o
+        JOIN order_items oi ON oi.order_id = o.id
+        WHERE LOWER(o.customer_email) = ? AND oi.product_id = ? AND o.order_status NOT IN ('Cancelled')
+        LIMIT 1
+      `).get(authorEmail, product.id);
+      if (bought) isVerified = 1;
+    }
+
+    const r = db.prepare(`
+      INSERT INTO reviews (product_id, user_id, author_name, author_email, rating, title, comment, is_verified_purchase, is_approved)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+    `).run(product.id, currentUser?.id || null, authorName, authorEmail, rating, title, comment, isVerified);
+    const created = db.prepare('SELECT id, author_name, rating, title, comment, is_verified_purchase, created_at FROM reviews WHERE id = ?').get(r.lastInsertRowid);
+    return sendJson(res, 201, { review: created });
+  }
+
+  // --- All approved reviews ---
+  if (method === 'GET' && pathname === '/api/reviews') {
+    const reviews = db.prepare(`
+      SELECT r.id, r.product_id, p.name AS product_name, p.slug AS product_slug,
+             r.author_name, r.rating, r.title, r.comment, r.is_verified_purchase, r.created_at
+      FROM reviews r
+      JOIN products p ON p.id = r.product_id
+      WHERE r.is_approved = 1 AND p.is_active = 1
+      ORDER BY r.created_at DESC
+      LIMIT 30
+    `).all();
+    return sendJson(res, 200, { reviews });
+  }
+
+  // --- Cart Quote & Coupon Validation ---
+  if (method === 'POST' && pathname === '/api/cart/quote') {
+    const body = await readJson(req);
+    const quote = quoteCartServerSide(body.items || [], body.coupon_code || '');
+    return sendJson(res, 200, quote);
+  }
+
+  if (method === 'POST' && pathname === '/api/coupons/validate') {
+    const body = await readJson(req);
+    const subtotal = toMoney(body.subtotal_inr, 0);
+    const result = validateAndComputeCoupon(body.code || '', subtotal);
+    if (!result.valid) return sendError(res, 400, result.error);
+    return sendJson(res, 200, result);
+  }
+
+  // --- Persisted user cart ---
+  if (method === 'GET' && pathname === '/api/cart') {
+    if (!requireAuth()) return;
+    const rows = db.prepare(`
+      SELECT ci.product_id, ci.variant_label, ci.quantity, p.slug, p.name, p.image_url, p.stock, p.price_inr, p.variants_json
+      FROM cart_items ci
+      JOIN products p ON p.id = ci.product_id
+      WHERE ci.user_id = ? AND p.is_active = 1
+    `).all(currentUser.id);
+    const items = rows.map((r) => {
+      const variants = safeJsonParse(r.variants_json, []);
+      const vMatch = variants.find((v) => v.label === r.variant_label);
+      return {
+        product_id: r.product_id,
+        slug: r.slug,
+        name: r.name,
+        image_url: r.image_url,
+        variant_label: r.variant_label,
+        unit_price_inr: vMatch ? Number(vMatch.price_inr) : Number(r.price_inr),
+        quantity: r.quantity,
+        stock: r.stock,
+      };
+    });
+    return sendJson(res, 200, { items });
+  }
+
+  if (method === 'PUT' && pathname === '/api/cart') {
+    if (!requireAuth()) return;
+    const body = await readJson(req);
+    const items = Array.isArray(body.items) ? body.items.slice(0, 40) : [];
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('DELETE FROM cart_items WHERE user_id = ?').run(currentUser.id);
+      const ins = db.prepare('INSERT INTO cart_items (user_id, product_id, variant_label, quantity, updated_at) VALUES (?, ?, ?, ?, datetime(\'now\'))');
+      for (const item of items) {
+        const pid = toPositiveInt(item.product_id, 0);
+        const qty = toPositiveInt(item.quantity, 0, 50);
+        if (!pid || qty <= 0) continue;
+        const exists = db.prepare('SELECT id FROM products WHERE id = ? AND is_active = 1').get(pid);
+        if (exists) {
+          ins.run(currentUser.id, pid, cleanStr(item.variant_label || '', 80), qty);
+        }
+      }
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // --- Orders: Create ---
+  if (method === 'POST' && pathname === '/api/orders') {
+    if (!checkRateLimit(`order:${ip}`, 15, 60_000)) {
+      return sendError(res, 429, 'Too many order attempts. Please try again in a minute.');
+    }
+    const body = await readJson(req);
+    const customerName = cleanStr(body.customer_name, 100);
+    const customerEmail = cleanStr(body.customer_email, 120).toLowerCase();
+    const customerPhone = normalizeIndianPhone(body.customer_phone);
+    const addressLine = cleanMultiline(body.address_line, 300);
+    const city = cleanStr(body.city, 80);
+    const state = cleanStr(body.state, 80);
+    const pincode = cleanStr(body.pincode, 10);
+    const paymentMethod = body.payment_method === 'ONLINE_TEST' ? 'ONLINE_TEST' : 'COD';
+    const notes = cleanMultiline(body.notes || '', 300);
+
+    if (customerName.length < 2) return sendError(res, 400, 'Please enter your full name.');
+    if (!isValidEmail(customerEmail)) return sendError(res, 400, 'Please enter a valid email address.');
+    if (!isValidIndianPhone(body.customer_phone)) return sendError(res, 400, 'Please enter a valid 10-digit Indian mobile number.');
+    if (addressLine.length < 6) return sendError(res, 400, 'Please enter your complete delivery address.');
+    if (city.length < 2) return sendError(res, 400, 'Please enter your city.');
+    if (state.length < 2) return sendError(res, 400, 'Please select your state.');
+    if (!isValidPincode(pincode)) return sendError(res, 400, 'Please enter a valid 6-digit Indian PIN code.');
+
+    const codEnabled = Boolean(getSetting('cod_enabled', true));
+    const onlineEnabled = Boolean(getSetting('online_payment_test_enabled', true));
+    if (paymentMethod === 'COD' && !codEnabled) {
+      return sendError(res, 400, 'Cash on Delivery is currently disabled.');
+    }
+    if (paymentMethod === 'ONLINE_TEST' && !onlineEnabled) {
+      return sendError(res, 400, 'Online payment is currently unavailable.');
+    }
+
+    const couponCode = cleanStr(body.coupon_code || '', 40).toUpperCase();
+    const quote = quoteCartServerSide(body.items || [], couponCode);
+    if (!quote.items.length) return sendError(res, 400, 'Your cart is empty.');
+    if (quote.errors.length) return sendError(res, 400, quote.errors[0]);
+    if (couponCode && quote.coupon_error) return sendError(res, 400, quote.coupon_error);
+
+    let createdOrderId;
+    let orderNumber;
+    let paymentIntent = null;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // Re-check stock atomically inside transaction
+      for (const item of quote.items) {
+        const cur = db.prepare('SELECT stock, name FROM products WHERE id = ? AND is_active = 1').get(item.product_id);
+        if (!cur || cur.stock < item.quantity) {
+          throw Object.assign(new Error(`Insufficient stock for ${item.name}. Available: ${cur ? cur.stock : 0}`), { status: 409 });
+        }
+        db.prepare('UPDATE products SET stock = stock - ?, updated_at = datetime(\'now\') WHERE id = ?').run(item.quantity, item.product_id);
+      }
+
+      if (quote.coupon) {
+        const updCoupon = db.prepare(`
+          UPDATE coupons SET used_count = used_count + 1
+          WHERE id = ? AND (usage_limit = 0 OR used_count < usage_limit)
+        `).run(quote.coupon.id);
+        if (updCoupon.changes === 0) {
+          throw Object.assign(new Error('Coupon usage limit reached.'), { status: 409 });
+        }
+      }
+
+      orderNumber = generateOrderNumber();
+      const paymentStatus = paymentMethod === 'ONLINE_TEST' ? 'AWAITING_VERIFICATION' : 'PENDING';
+      const orderStatus = 'Pending';
+
+      const insOrder = db.prepare(`
+        INSERT INTO orders (
+          order_number, user_id, customer_name, customer_email, customer_phone,
+          address_line, city, state, pincode,
+          subtotal_inr, discount_inr, shipping_inr, total_inr, coupon_code,
+          payment_method, payment_status, order_status, tracking_note, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        orderNumber,
+        currentUser?.id || null,
+        customerName,
+        customerEmail,
+        customerPhone,
+        addressLine,
+        city,
+        state,
+        pincode,
+        quote.subtotal_inr,
+        quote.discount_inr,
+        quote.shipping_inr,
+        quote.total_inr,
+        quote.coupon ? quote.coupon.code : '',
+        paymentMethod,
+        paymentStatus,
+        orderStatus,
+        paymentMethod === 'ONLINE_TEST' ? 'Awaiting verified payment confirmation.' : 'Order received — Cash on Delivery.',
+        notes
+      );
+      createdOrderId = Number(insOrder.lastInsertRowid);
+
+      const insItem = db.prepare(`
+        INSERT INTO order_items (order_id, product_id, product_name, variant_label, unit_price_inr, quantity, line_total_inr, image_url)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const item of quote.items) {
+        insItem.run(createdOrderId, item.product_id, item.name, item.variant_label, item.unit_price_inr, item.quantity, item.line_total_inr, item.image_url);
+      }
+
+      db.prepare('INSERT INTO order_status_history (order_id, status, note, changed_by) VALUES (?, ?, ?, ?)').run(
+        createdOrderId,
+        orderStatus,
+        paymentMethod === 'ONLINE_TEST'
+          ? 'Order created; waiting for verified online payment confirmation.'
+          : 'Order placed with Cash on Delivery.',
+        currentUser?.id || null
+      );
+
+      if (paymentMethod === 'ONLINE_TEST') {
+        paymentIntent = createPaymentIntent({ orderNumber, amountInr: quote.total_inr });
+        db.prepare(`
+          INSERT INTO payments (order_id, provider, provider_order_id, amount_inr, currency, status, signature_verified)
+          VALUES (?, ?, ?, ?, 'INR', 'CREATED', 0)
+        `).run(createdOrderId, paymentIntent.provider, paymentIntent.provider_order_id, quote.total_inr);
+      }
+
+      // Clear persisted user cart if logged in
+      if (currentUser) {
+        db.prepare('DELETE FROM cart_items WHERE user_id = ?').run(currentUser.id);
+      }
+
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+
+    const order = fetchOrderFull(createdOrderId);
+    return sendJson(res, 201, { order, payment_intent: paymentIntent });
+  }
+
+  // --- Payment Verification (Test Mode) ---
+  if (method === 'POST' && pathname === '/api/payments/simulate-test') {
+    if (config.paymentMode !== 'test') {
+      return sendError(res, 403, 'Test payment simulation is disabled in live mode.');
+    }
+    const body = await readJson(req);
+    const providerOrderId = cleanStr(body.provider_order_id, 120);
+    const outcome = body.outcome === 'failed' ? 'failed' : 'success';
+    const payment = db.prepare('SELECT * FROM payments WHERE provider_order_id = ?').get(providerOrderId);
+    if (!payment) return sendError(res, 404, 'Payment intent not found.');
+    const callbackPayload = simulateTestGatewayCallback(providerOrderId, outcome);
+    return sendJson(res, 200, { callback_payload: callbackPayload });
+  }
+
+  if (method === 'POST' && pathname === '/api/payments/verify-test') {
+    const body = await readJson(req);
+    const providerOrderId = cleanStr(body.provider_order_id, 120);
+    const providerPaymentId = cleanStr(body.provider_payment_id, 120);
+    const signature = cleanStr(body.signature, 200);
+    const payment = db.prepare('SELECT * FROM payments WHERE provider_order_id = ?').get(providerOrderId);
+    if (!payment) return sendError(res, 404, 'Payment record not found.');
+
+    const verified = verifyPaymentSignature(providerOrderId, providerPaymentId, signature);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (verified) {
+        db.prepare(`
+          UPDATE payments
+          SET provider_payment_id = ?, status = 'VERIFIED', signature_verified = 1,
+              raw_event_json = ?, updated_at = datetime('now')
+          WHERE id = ?
+        `).run(providerPaymentId, JSON.stringify({ provider_order_id: providerOrderId, provider_payment_id: providerPaymentId, verified: true }), payment.id);
+
+        db.prepare(`
+          UPDATE orders
+          SET payment_status = 'VERIFIED',
+              order_status = CASE WHEN order_status = 'Pending' THEN 'Confirmed' ELSE order_status END,
+              tracking_note = 'Payment verified via test gateway.',
+              updated_at = datetime('now')
+          WHERE id = ?
+        `).run(payment.order_id);
+
+        db.prepare('INSERT INTO order_status_history (order_id, status, note) VALUES (?, ?, ?)').run(
+          payment.order_id,
+          'Confirmed',
+          `Online test payment verified (${providerPaymentId}).`
+        );
+      } else {
+        db.prepare(`
+          UPDATE payments
+          SET provider_payment_id = ?, status = 'FAILED', signature_verified = 0,
+              raw_event_json = ?, updated_at = datetime('now')
+          WHERE id = ?
+        `).run(providerPaymentId, JSON.stringify({ provider_order_id: providerOrderId, verified: false }), payment.id);
+
+        db.prepare(`
+          UPDATE orders
+          SET payment_status = 'FAILED',
+              tracking_note = 'Payment verification failed. Order remains Pending until paid.',
+              updated_at = datetime('now')
+          WHERE id = ?
+        `).run(payment.order_id);
+      }
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+
+    const order = fetchOrderFull(payment.order_id);
+    if (!verified) return sendError(res, 400, 'Payment signature could not be verified. Order remains unpaid.', { order });
+    return sendJson(res, 200, { verified: true, order });
+  }
+
+  // --- Track Order ---
+  const trackMatch = pathname.match(/^\/api\/orders\/track\/([^/]+)$/);
+  if (method === 'GET' && trackMatch) {
+    const orderNumber = decodeURIComponent(trackMatch[1]).trim().toUpperCase();
+    const contact = cleanStr(searchParams.get('contact') || '', 120).toLowerCase();
+    const orderRow = db.prepare('SELECT id, user_id, customer_email, customer_phone FROM orders WHERE UPPER(order_number) = ?').get(orderNumber);
+    if (!orderRow) return sendError(res, 404, 'Order not found. Please check your Order ID.');
+
+    const isOwner = currentUser && (currentUser.role === 'admin' || currentUser.id === orderRow.user_id || currentUser.email.toLowerCase() === orderRow.customer_email.toLowerCase());
+    const contactDigits = normalizeIndianPhone(contact);
+    const contactMatches = contact && (
+      contact === orderRow.customer_email.toLowerCase() ||
+      (contactDigits.length === 10 && contactDigits === orderRow.customer_phone)
+    );
+    if (!isOwner && !contactMatches) {
+      return sendError(res, 403, 'Please enter the email or mobile number used for this order to view details.');
+    }
+    return sendJson(res, 200, { order: fetchOrderFull(orderRow.id) });
+  }
+
+  // --- Contact & Newsletter ---
+  if (method === 'POST' && pathname === '/api/contact') {
+    if (!checkRateLimit(`contact:${ip}`, 8, 60_000)) {
+      return sendError(res, 429, 'Too many messages sent. Please try again shortly.');
+    }
+    const body = await readJson(req);
+    const name = cleanStr(body.name, 100);
+    const email = cleanStr(body.email, 120).toLowerCase();
+    const phone = cleanStr(body.phone || '', 20);
+    const subject = cleanStr(body.subject || 'General Inquiry', 140);
+    const message = cleanMultiline(body.message, 2000);
+    if (name.length < 2) return sendError(res, 400, 'Please enter your name.');
+    if (!isValidEmail(email)) return sendError(res, 400, 'Please enter a valid email address.');
+    if (message.length < 8) return sendError(res, 400, 'Please write a brief message.');
+    db.prepare('INSERT INTO contact_messages (name, email, phone, subject, message) VALUES (?, ?, ?, ?, ?)').run(name, email, phone, subject, message);
+    return sendJson(res, 201, { ok: true, message: 'Thank you for reaching out! Our team will respond shortly.' });
+  }
+
+  if (method === 'POST' && pathname === '/api/newsletter') {
+    if (!checkRateLimit(`news:${ip}`, 10, 60_000)) return sendError(res, 429, 'Please wait before subscribing again.');
+    const body = await readJson(req);
+    const email = cleanStr(body.email, 120).toLowerCase();
+    if (!isValidEmail(email)) return sendError(res, 400, 'Please enter a valid email address.');
+    db.prepare('INSERT OR IGNORE INTO newsletter_subscribers (email) VALUES (?)').run(email);
+    return sendJson(res, 201, { ok: true, message: 'Welcome to the BOOND drop club!' });
+  }
+
+  // --- Auth ---
+  if (method === 'POST' && pathname === '/api/auth/register') {
+    if (!checkRateLimit(`reg:${ip}`, 10, 60_000)) return sendError(res, 429, 'Too many attempts. Please wait.');
+    const body = await readJson(req);
+    const name = cleanStr(body.name, 80);
+    const email = cleanStr(body.email, 120).toLowerCase();
+    const phone = normalizeIndianPhone(body.phone || '');
+    const password = String(body.password || '');
+    if (name.length < 2) return sendError(res, 400, 'Please enter your full name.');
+    if (!isValidEmail(email)) return sendError(res, 400, 'Please enter a valid email address.');
+    if (password.length < 6) return sendError(res, 400, 'Password must be at least 6 characters.');
+
+    const existing = db.prepare('SELECT id FROM users WHERE LOWER(email) = ?').get(email);
+    if (existing) return sendError(res, 409, 'An account with this email already exists.');
+
+    const hash = hashPassword(password);
+    const r = db.prepare("INSERT INTO users (name, email, phone, password_hash, role) VALUES (?, ?, ?, ?, 'customer')").run(name, email, phone, hash);
+    const userId = Number(r.lastInsertRowid);
+    const token = createSession(db, userId, req);
+    return sendJson(
+      res,
+      201,
+      { user: { id: userId, name, email, phone, role: 'customer' } },
+      { 'Set-Cookie': buildSessionCookie(token) }
+    );
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/login') {
+    if (!checkRateLimit(`login:${ip}`, 15, 60_000)) return sendError(res, 429, 'Too many login attempts. Please wait a minute.');
+    const body = await readJson(req);
+    const email = cleanStr(body.email, 120).toLowerCase();
+    const password = String(body.password || '');
+    if (!email || !password) return sendError(res, 400, 'Please enter your email and password.');
+
+    const user = db.prepare('SELECT id, name, email, phone, password_hash, role FROM users WHERE LOWER(email) = ?').get(email);
+    if (!user || !verifyPassword(password, user.password_hash)) {
+      return sendError(res, 401, 'Invalid email or password.');
+    }
+    const token = createSession(db, user.id, req);
+    return sendJson(
+      res,
+      200,
+      { user: { id: user.id, name: user.name, email: user.email, phone: user.phone, role: user.role } },
+      { 'Set-Cookie': buildSessionCookie(token) }
+    );
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/logout') {
+    destroySession(db, req);
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearSessionCookie() });
+  }
+
+  if (method === 'GET' && pathname === '/api/auth/me') {
+    if (!currentUser) return sendJson(res, 200, { user: null });
+    const addresses = db.prepare('SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, id DESC').all(currentUser.id);
+    return sendJson(res, 200, {
+      user: { id: currentUser.id, name: currentUser.name, email: currentUser.email, phone: currentUser.phone, role: currentUser.role, created_at: currentUser.created_at },
+      addresses,
+    });
+  }
+
+  // --- Customer Account ---
+  if (method === 'PUT' && pathname === '/api/account/profile') {
+    if (!requireAuth()) return;
+    const body = await readJson(req);
+    const name = cleanStr(body.name || currentUser.name, 80);
+    const phone = normalizeIndianPhone(body.phone ?? currentUser.phone);
+    if (name.length < 2) return sendError(res, 400, 'Name must be at least 2 characters.');
+    db.prepare("UPDATE users SET name = ?, phone = ?, updated_at = datetime('now') WHERE id = ?").run(name, phone, currentUser.id);
+
+    if (body.new_password) {
+      const curRow = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(currentUser.id);
+      if (!verifyPassword(String(body.current_password || ''), curRow.password_hash)) {
+        return sendError(res, 400, 'Current password is incorrect.');
+      }
+      if (String(body.new_password).length < 6) {
+        return sendError(res, 400, 'New password must be at least 6 characters.');
+      }
+      db.prepare("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?").run(hashPassword(body.new_password), currentUser.id);
+    }
+    return sendJson(res, 200, { user: { id: currentUser.id, name, email: currentUser.email, phone, role: currentUser.role } });
+  }
+
+  if (method === 'GET' && pathname === '/api/account/orders') {
+    if (!requireAuth()) return;
+    const rows = db.prepare(`
+      SELECT id FROM orders WHERE user_id = ? OR LOWER(customer_email) = ? ORDER BY created_at DESC, id DESC
+    `).all(currentUser.id, currentUser.email.toLowerCase());
+    return sendJson(res, 200, { orders: rows.map((r) => fetchOrderFull(r.id)) });
+  }
+
+  if (method === 'POST' && pathname === '/api/account/addresses') {
+    if (!requireAuth()) return;
+    const body = await readJson(req);
+    const fullName = cleanStr(body.full_name, 100);
+    const phone = normalizeIndianPhone(body.phone);
+    const addressLine = cleanMultiline(body.address_line, 300);
+    const city = cleanStr(body.city, 80);
+    const state = cleanStr(body.state, 80);
+    const pincode = cleanStr(body.pincode, 10);
+    if (!fullName || !isValidIndianPhone(body.phone) || !addressLine || !city || !state || !isValidPincode(pincode)) {
+      return sendError(res, 400, 'Please fill all address fields with valid Indian phone & 6-digit PIN code.');
+    }
+    const isDefault = body.is_default ? 1 : 0;
+    if (isDefault) db.prepare('UPDATE addresses SET is_default = 0 WHERE user_id = ?').run(currentUser.id);
+    const r = db.prepare(`
+      INSERT INTO addresses (user_id, full_name, phone, address_line, city, state, pincode, is_default)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(currentUser.id, fullName, phone, addressLine, city, state, pincode, isDefault);
+    return sendJson(res, 201, { address: db.prepare('SELECT * FROM addresses WHERE id = ?').get(r.lastInsertRowid) });
+  }
+
+  const addrMatch = pathname.match(/^\/api\/account\/addresses\/(\d+)$/);
+  if (method === 'DELETE' && addrMatch) {
+    if (!requireAuth()) return;
+    db.prepare('DELETE FROM addresses WHERE id = ? AND user_id = ?').run(Number(addrMatch[1]), currentUser.id);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // ==================== ADMIN API (STRICT RBAC) ====================
+  if (pathname.startsWith('/api/admin/')) {
+    if (!requireAdmin()) return;
+
+    // Dashboard metrics + 14-day sales chart
+    if (method === 'GET' && pathname === '/api/admin/dashboard') {
+      const totalSales = Number(db.prepare("SELECT COALESCE(SUM(total_inr), 0) AS s FROM orders WHERE order_status NOT IN ('Cancelled', 'Refunded')").get().s);
+      const totalOrders = Number(db.prepare('SELECT COUNT(*) AS c FROM orders').get().c);
+      const totalProducts = Number(db.prepare('SELECT COUNT(*) AS c FROM products').get().c);
+      const totalCustomers = Number(db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'customer'").get().c);
+      const pendingOrders = Number(db.prepare("SELECT COUNT(*) AS c FROM orders WHERE order_status = 'Pending'").get().c);
+      const unreadMessages = Number(db.prepare("SELECT COUNT(*) AS c FROM contact_messages WHERE status = 'New'").get().c);
+      const newsletterCount = Number(db.prepare('SELECT COUNT(*) AS c FROM newsletter_subscribers').get().c);
+      const lowStockProducts = db.prepare('SELECT id, name, sku, stock, low_stock_threshold, image_url FROM products WHERE stock <= low_stock_threshold ORDER BY stock ASC').all();
+      const recentOrders = db.prepare('SELECT id, order_number, customer_name, customer_email, total_inr, payment_method, payment_status, order_status, created_at FROM orders ORDER BY id DESC LIMIT 8').all();
+
+      // Build last 14 days revenue series
+      const salesRows = db.prepare(`
+        SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS orders, COALESCE(SUM(total_inr), 0) AS revenue
+        FROM orders
+        WHERE order_status NOT IN ('Cancelled', 'Refunded')
+          AND date(created_at) >= date('now', '-13 days')
+        GROUP BY day
+        ORDER BY day ASC
+      `).all();
+      const rowMap = Object.fromEntries(salesRows.map((r) => [r.day, r]));
+      const chartSeries = [];
+      for (let i = 13; i >= 0; i--) {
+        const d = new Date(Date.now() - i * 86400000);
+        const key = d.toISOString().slice(0, 10);
+        chartSeries.push({
+          day: key,
+          label: `${d.getDate()}/${d.getMonth() + 1}`,
+          revenue: Number(rowMap[key]?.revenue || 0),
+          orders: Number(rowMap[key]?.orders || 0),
+        });
+      }
+
+      return sendJson(res, 200, {
+        stats: { totalSales, totalOrders, totalProducts, totalCustomers, pendingOrders, lowStockCount: lowStockProducts.length, unreadMessages, newsletterCount },
+        lowStockProducts,
+        recentOrders,
+        chartSeries,
+      });
+    }
+
+    // Categories
+    if (method === 'GET' && pathname === '/api/admin/categories') {
+      const categories = db.prepare(`
+        SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id) AS product_count
+        FROM categories c ORDER BY c.sort_order, c.name
+      `).all();
+      return sendJson(res, 200, { categories });
+    }
+    if (method === 'POST' && pathname === '/api/admin/categories') {
+      const body = await readJson(req);
+      const name = cleanStr(body.name, 80);
+      if (!name) return sendError(res, 400, 'Category name is required.');
+      const slug = slugify(body.slug || name);
+      const desc = cleanStr(body.description || '', 240);
+      const sortOrder = toPositiveInt(body.sort_order, 10, 999);
+      try {
+        const r = db.prepare('INSERT INTO categories (name, slug, description, sort_order) VALUES (?, ?, ?, ?)').run(name, slug, desc, sortOrder);
+        return sendJson(res, 201, { category: db.prepare('SELECT * FROM categories WHERE id = ?').get(r.lastInsertRowid) });
+      } catch {
+        return sendError(res, 409, 'Category with that name or slug already exists.');
+      }
+    }
+    const adminCatMatch = pathname.match(/^\/api\/admin\/categories\/(\d+)$/);
+    if (method === 'DELETE' && adminCatMatch) {
+      db.prepare('DELETE FROM categories WHERE id = ?').run(Number(adminCatMatch[1]));
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Image Upload (supports multipart/form-data OR JSON base64 dataUrl)
+    if (method === 'POST' && pathname === '/api/admin/upload') {
+      const ct = String(req.headers['content-type'] || '');
+      let fileBuf = null;
+      if (ct.includes('multipart/form-data')) {
+        const raw = await readBodyBuffer(req, 5 * 1024 * 1024);
+        fileBuf = parseMultipartUpload(raw, ct);
+      } else {
+        const body = await readJson(req, 6 * 1024 * 1024);
+        const dataUrl = String(body.dataUrl || '');
+        const match = dataUrl.match(/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+        if (match) {
+          fileBuf = Buffer.from(match[1], 'base64');
+        }
+      }
+      if (!fileBuf || !fileBuf.length) return sendError(res, 400, 'No valid image file uploaded.');
+      if (fileBuf.length > 4 * 1024 * 1024) return sendError(res, 413, 'Image must be 4 MB or smaller.');
+      const detected = detectImageType(fileBuf);
+      if (!detected) return sendError(res, 400, 'Unsupported file format. Please upload PNG, JPG, WEBP, or GIF.');
+      const filename = `boond-${Date.now()}-${crypto.randomBytes(5).toString('hex')}${detected.ext}`;
+      fs.writeFileSync(path.join(config.uploadsDir, filename), fileBuf);
+      return sendJson(res, 201, { url: `/uploads/${filename}`, filename, mime: detected.mime });
+    }
+
+    // Admin Products CRUD
+    if (method === 'GET' && pathname === '/api/admin/products') {
+      return sendJson(res, 200, { products: listProducts({ includeInactive: true, sort: 'featured' }) });
+    }
+    if (method === 'POST' && pathname === '/api/admin/products') {
+      const body = await readJson(req);
+      const name = cleanStr(body.name, 120);
+      if (!name) return sendError(res, 400, 'Product name is required.');
+      const slug = slugify(body.slug || name);
+      const sku = cleanStr(body.sku || `BND-${crypto.randomBytes(3).toString('hex').toUpperCase()}`, 40).toUpperCase();
+      const shortDesc = cleanStr(body.short_description, 300);
+      const desc = cleanMultiline(body.description || shortDesc, 3000);
+      const priceInr = toMoney(body.price_inr, -1);
+      if (!shortDesc || priceInr < 0) return sendError(res, 400, 'Short description and valid price are required.');
+      const compareAt = toMoney(body.compare_at_price_inr, 0);
+      const stock = toPositiveInt(body.stock, 0, 1000000);
+      const lowStock = toPositiveInt(body.low_stock_threshold, 15, 10000);
+      const sheetCount = toPositiveInt(body.sheet_count, 50, 1000);
+      const categoryId = body.category_id ? toPositiveInt(body.category_id, null) : null;
+      const imageUrl = isValidUrlOrPath(body.image_url) ? body.image_url.trim() : '/assets/brand/product-collection.webp';
+      const variants = Array.isArray(body.variants) && body.variants.length
+        ? body.variants.filter((v) => v && v.label).map((v) => ({ label: cleanStr(v.label, 80), price_inr: toMoney(v.price_inr, priceInr) }))
+        : [{ label: `Single Pack (${sheetCount} Sheets)`, price_inr: priceInr }];
+      const specs = Array.isArray(body.specifications) ? body.specifications.filter((s) => s && s.label && s.value).map((s) => ({ label: cleanStr(s.label, 60), value: cleanStr(s.value, 140) })) : [];
+      const gallery = Array.isArray(body.gallery) && body.gallery.length ? body.gallery.filter(isValidUrlOrPath) : [imageUrl];
+
+      try {
+        const r = db.prepare(`
+          INSERT INTO products (
+            name, slug, category_id, sku, shape_style, short_description, description,
+            price_inr, compare_at_price_inr, stock, low_stock_threshold, sheet_count,
+            weight_grams, dimensions, packaging_info, usage_notes,
+            specifications_json, variants_json, image_url, cutout_url, gallery_json,
+            accent_color, is_featured, is_active
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          name, slug, categoryId, sku, cleanStr(body.shape_style || '', 80), shortDesc, desc,
+          priceInr, compareAt, stock, lowStock, sheetCount,
+          toMoney(body.weight_grams, 22), cleanStr(body.dimensions || '', 80),
+          cleanMultiline(body.packaging_info || '', 400), cleanMultiline(body.usage_notes || '', 400),
+          JSON.stringify(specs), JSON.stringify(variants), imageUrl, isValidUrlOrPath(body.cutout_url) ? body.cutout_url : '',
+          JSON.stringify(gallery), cleanStr(body.accent_color || '#168BD2', 20),
+          body.is_featured ? 1 : 0, body.is_active === false ? 0 : 1
+        );
+        const created = db.prepare('SELECT slug FROM products WHERE id = ?').get(r.lastInsertRowid);
+        return sendJson(res, 201, { product: fetchProductBySlug(created.slug, true) });
+      } catch (e) {
+        if (String(e.message).includes('UNIQUE')) {
+          return sendError(res, 409, 'A product with that slug or SKU already exists.');
+        }
+        throw e;
+      }
+    }
+
+    const adminProdMatch = pathname.match(/^\/api\/admin\/products\/(\d+)$/);
+    if (adminProdMatch) {
+      const id = Number(adminProdMatch[1]);
+      const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+      if (!existing) return sendError(res, 404, 'Product not found.');
+
+      if (method === 'PUT') {
+        const body = await readJson(req);
+        const name = cleanStr(body.name ?? existing.name, 120);
+        const slug = slugify(body.slug ?? existing.slug);
+        const sku = cleanStr(body.sku ?? existing.sku, 40).toUpperCase();
+        const priceInr = body.price_inr !== undefined ? toMoney(body.price_inr, existing.price_inr) : existing.price_inr;
+        const compareAt = body.compare_at_price_inr !== undefined ? toMoney(body.compare_at_price_inr, 0) : existing.compare_at_price_inr;
+        const stock = body.stock !== undefined ? toPositiveInt(body.stock, existing.stock, 1000000) : existing.stock;
+        const lowStock = body.low_stock_threshold !== undefined ? toPositiveInt(body.low_stock_threshold, 15, 10000) : existing.low_stock_threshold;
+        const sheetCount = body.sheet_count !== undefined ? toPositiveInt(body.sheet_count, 50, 1000) : existing.sheet_count;
+        const catId = body.category_id !== undefined ? (body.category_id ? toPositiveInt(body.category_id, null) : null) : existing.category_id;
+        const imageUrl = body.image_url !== undefined && isValidUrlOrPath(body.image_url) ? body.image_url.trim() : existing.image_url;
+        const galleryJson = Array.isArray(body.gallery) ? JSON.stringify(body.gallery.filter(isValidUrlOrPath)) : existing.gallery_json;
+        const variantsJson = Array.isArray(body.variants) ? JSON.stringify(body.variants.filter((v) => v && v.label).map((v) => ({ label: cleanStr(v.label, 80), price_inr: toMoney(v.price_inr, priceInr) }))) : existing.variants_json;
+        const specsJson = Array.isArray(body.specifications) ? JSON.stringify(body.specifications.filter((s) => s && s.label && s.value).map((s) => ({ label: cleanStr(s.label, 60), value: cleanStr(s.value, 140) }))) : existing.specifications_json;
+
+        try {
+          db.prepare(`
+            UPDATE products SET
+              name = ?, slug = ?, category_id = ?, sku = ?, shape_style = ?,
+              short_description = ?, description = ?, price_inr = ?, compare_at_price_inr = ?,
+              stock = ?, low_stock_threshold = ?, sheet_count = ?, weight_grams = ?,
+              dimensions = ?, packaging_info = ?, usage_notes = ?,
+              specifications_json = ?, variants_json = ?, image_url = ?, gallery_json = ?,
+              accent_color = ?, is_featured = ?, is_active = ?, updated_at = datetime('now')
+            WHERE id = ?
+          `).run(
+            name, slug, catId, sku, cleanStr(body.shape_style ?? existing.shape_style, 80),
+            cleanStr(body.short_description ?? existing.short_description, 300),
+            cleanMultiline(body.description ?? existing.description, 3000),
+            priceInr, compareAt, stock, lowStock, sheetCount,
+            body.weight_grams !== undefined ? toMoney(body.weight_grams, 22) : existing.weight_grams,
+            cleanStr(body.dimensions ?? existing.dimensions, 80),
+            cleanMultiline(body.packaging_info ?? existing.packaging_info, 400),
+            cleanMultiline(body.usage_notes ?? existing.usage_notes, 400),
+            specsJson, variantsJson, imageUrl, galleryJson,
+            cleanStr(body.accent_color ?? existing.accent_color, 20),
+            body.is_featured !== undefined ? (body.is_featured ? 1 : 0) : existing.is_featured,
+            body.is_active !== undefined ? (body.is_active ? 1 : 0) : existing.is_active,
+            id
+          );
+          return sendJson(res, 200, { product: fetchProductBySlug(slug, true) });
+        } catch (e) {
+          if (String(e.message).includes('UNIQUE')) return sendError(res, 409, 'Another product already uses that slug or SKU.');
+          throw e;
+        }
+      }
+
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM products WHERE id = ?').run(id);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    // Admin Orders
+    if (method === 'GET' && pathname === '/api/admin/orders') {
+      const status = cleanStr(searchParams.get('status') || '', 40);
+      const search = cleanStr(searchParams.get('search') || '', 120);
+      const where = [];
+      const params = [];
+      if (status && ORDER_STATUSES.includes(status)) {
+        where.push('order_status = ?');
+        params.push(status);
+      }
+      if (search) {
+        where.push('(order_number LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR customer_phone LIKE ?)');
+        const like = `%${search}%`;
+        params.push(like, like, like, like);
+      }
+      const rows = db.prepare(`SELECT id FROM orders ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC`).all(...params);
+      return sendJson(res, 200, { orders: rows.map((r) => fetchOrderFull(r.id)) });
+    }
+
+    const adminOrderMatch = pathname.match(/^\/api\/admin\/orders\/(\d+)$/);
+    if (method === 'GET' && adminOrderMatch) {
+      const order = fetchOrderFull(Number(adminOrderMatch[1]));
+      if (!order) return sendError(res, 404, 'Order not found.');
+      return sendJson(res, 200, { order });
+    }
+
+    const adminOrderStatusMatch = pathname.match(/^\/api\/admin\/orders\/(\d+)\/status$/);
+    if (method === 'PATCH' && adminOrderStatusMatch) {
+      const orderId = Number(adminOrderStatusMatch[1]);
+      const body = await readJson(req);
+      const nextStatus = cleanStr(body.status, 30);
+      const note = cleanStr(body.note || '', 260);
+      if (!ORDER_STATUSES.includes(nextStatus)) {
+        return sendError(res, 400, 'Invalid order status.');
+      }
+      const cur = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+      if (!cur) return sendError(res, 404, 'Order not found.');
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        // Restore stock if cancelling a previously active order
+        if (nextStatus === 'Cancelled' && cur.order_status !== 'Cancelled' && cur.order_status !== 'Refunded') {
+          const items = db.prepare('SELECT product_id, quantity FROM order_items WHERE order_id = ?').all(orderId);
+          for (const it of items) {
+            if (it.product_id) {
+              db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(it.quantity, it.product_id);
+            }
+          }
+        }
+        // Handle test-mode refund record when marking Refunded
+        let paymentStatusUpdate = cur.payment_status;
+        if (nextStatus === 'Refunded') {
+          const pay = db.prepare('SELECT * FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1').get(orderId);
+          if (pay && pay.status === 'VERIFIED') {
+            const rfndId = generateRefundId();
+            db.prepare("UPDATE payments SET status = 'REFUNDED', refund_id = ?, updated_at = datetime('now') WHERE id = ?").run(rfndId, pay.id);
+            paymentStatusUpdate = 'REFUNDED';
+          }
+        }
+        if (nextStatus === 'Delivered' && cur.payment_method === 'COD' && body.mark_cod_paid) {
+          paymentStatusUpdate = 'VERIFIED';
+        }
+
+        db.prepare(`
+          UPDATE orders
+          SET order_status = ?, payment_status = ?, tracking_note = ?, updated_at = datetime('now')
+          WHERE id = ?
+        `).run(nextStatus, paymentStatusUpdate, note || cur.tracking_note, orderId);
+
+        db.prepare('INSERT INTO order_status_history (order_id, status, note, changed_by) VALUES (?, ?, ?, ?)').run(
+          orderId, nextStatus, note || `Status updated to ${nextStatus}.`, currentUser.id
+        );
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+
+      return sendJson(res, 200, { order: fetchOrderFull(orderId) });
+    }
+
+    // Admin Customers
+    if (method === 'GET' && pathname === '/api/admin/customers') {
+      const users = db.prepare(`
+        SELECT u.id, u.name, u.email, u.phone, u.created_at,
+               (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id OR LOWER(o.customer_email) = LOWER(u.email)) AS order_count,
+               (SELECT COALESCE(SUM(o.total_inr), 0) FROM orders o WHERE (o.user_id = u.id OR LOWER(o.customer_email) = LOWER(u.email)) AND o.order_status NOT IN ('Cancelled','Refunded')) AS total_spent
+        FROM users u
+        WHERE u.role = 'customer'
+        ORDER BY u.created_at DESC
+      `).all();
+
+      // Also include guest buyers from orders who haven't registered
+      const guests = db.prepare(`
+        SELECT NULL AS id, customer_name AS name, LOWER(customer_email) AS email, customer_phone AS phone,
+               MIN(created_at) AS created_at, COUNT(*) AS order_count,
+               COALESCE(SUM(CASE WHEN order_status NOT IN ('Cancelled','Refunded') THEN total_inr ELSE 0 END), 0) AS total_spent
+        FROM orders
+        WHERE LOWER(customer_email) NOT IN (SELECT LOWER(email) FROM users)
+        GROUP BY LOWER(customer_email)
+      `).all();
+
+      return sendJson(res, 200, { customers: [...users, ...guests] });
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/customer-orders') {
+      const email = cleanStr(searchParams.get('email') || '', 120).toLowerCase();
+      if (!email) return sendError(res, 400, 'Customer email required.');
+      const rows = db.prepare('SELECT id FROM orders WHERE LOWER(customer_email) = ? ORDER BY id DESC').all(email);
+      return sendJson(res, 200, { orders: rows.map((r) => fetchOrderFull(r.id)) });
+    }
+
+    // Admin Coupons CRUD
+    if (method === 'GET' && pathname === '/api/admin/coupons') {
+      return sendJson(res, 200, { coupons: db.prepare('SELECT * FROM coupons ORDER BY id DESC').all() });
+    }
+    if (method === 'POST' && pathname === '/api/admin/coupons') {
+      const body = await readJson(req);
+      const code = cleanStr(body.code, 40).toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+      const type = body.type === 'FIXED' ? 'FIXED' : 'PERCENT';
+      const value = toMoney(body.value, 0);
+      if (!code || value <= 0) return sendError(res, 400, 'Valid coupon code and discount value required.');
+      if (type === 'PERCENT' && value > 90) return sendError(res, 400, 'Percentage discount cannot exceed 90%.');
+      try {
+        const r = db.prepare(`
+          INSERT INTO coupons (code, description, type, value, min_order_inr, max_discount_inr, expires_at, usage_limit, is_active)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          code,
+          cleanStr(body.description || '', 180),
+          type,
+          value,
+          toMoney(body.min_order_inr, 0),
+          toMoney(body.max_discount_inr, 0),
+          cleanStr(body.expires_at || '', 40),
+          toPositiveInt(body.usage_limit, 0, 1000000),
+          body.is_active === false ? 0 : 1
+        );
+        return sendJson(res, 201, { coupon: db.prepare('SELECT * FROM coupons WHERE id = ?').get(r.lastInsertRowid) });
+      } catch {
+        return sendError(res, 409, 'Coupon code already exists.');
+      }
+    }
+    const adminCouponMatch = pathname.match(/^\/api\/admin\/coupons\/(\d+)$/);
+    if (adminCouponMatch) {
+      const id = Number(adminCouponMatch[1]);
+      if (method === 'PUT') {
+        const body = await readJson(req);
+        const cur = db.prepare('SELECT * FROM coupons WHERE id = ?').get(id);
+        if (!cur) return sendError(res, 404, 'Coupon not found.');
+        db.prepare(`
+          UPDATE coupons SET description = ?, type = ?, value = ?, min_order_inr = ?, max_discount_inr = ?, expires_at = ?, usage_limit = ?, is_active = ?
+          WHERE id = ?
+        `).run(
+          cleanStr(body.description ?? cur.description, 180),
+          body.type === 'FIXED' || body.type === 'PERCENT' ? body.type : cur.type,
+          body.value !== undefined ? toMoney(body.value, cur.value) : cur.value,
+          body.min_order_inr !== undefined ? toMoney(body.min_order_inr, 0) : cur.min_order_inr,
+          body.max_discount_inr !== undefined ? toMoney(body.max_discount_inr, 0) : cur.max_discount_inr,
+          cleanStr(body.expires_at ?? cur.expires_at, 40),
+          body.usage_limit !== undefined ? toPositiveInt(body.usage_limit, 0, 1000000) : cur.usage_limit,
+          body.is_active !== undefined ? (body.is_active ? 1 : 0) : cur.is_active,
+          id
+        );
+        return sendJson(res, 200, { coupon: db.prepare('SELECT * FROM coupons WHERE id = ?').get(id) });
+      }
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM coupons WHERE id = ?').run(id);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    // Admin Reviews Moderation
+    if (method === 'GET' && pathname === '/api/admin/reviews') {
+      const reviews = db.prepare(`
+        SELECT r.*, p.name AS product_name, p.slug AS product_slug
+        FROM reviews r JOIN products p ON p.id = r.product_id
+        ORDER BY r.id DESC
+      `).all();
+      return sendJson(res, 200, { reviews });
+    }
+    const adminRevMatch = pathname.match(/^\/api\/admin\/reviews\/(\d+)$/);
+    if (adminRevMatch) {
+      const id = Number(adminRevMatch[1]);
+      if (method === 'PATCH') {
+        const body = await readJson(req);
+        db.prepare('UPDATE reviews SET is_approved = ? WHERE id = ?').run(body.is_approved ? 1 : 0, id);
+        return sendJson(res, 200, { ok: true });
+      }
+      if (method === 'DELETE') {
+        db.prepare('DELETE FROM reviews WHERE id = ?').run(id);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    // Admin Store Settings & CMS
+    if (method === 'GET' && pathname === '/api/admin/settings') {
+      return sendJson(res, 200, { settings: getPublicSettings() });
+    }
+    if (method === 'PUT' && pathname === '/api/admin/settings') {
+      const body = await readJson(req);
+      const allowedKeys = [
+        'store_name', 'tagline_hi', 'tagline_secondary', 'logo_url', 'banner_url',
+        'shipping_flat_inr', 'free_shipping_above_inr', 'cod_enabled', 'online_payment_test_enabled',
+        'promo_bar_text', 'hero_heading', 'hero_subheading', 'intro_heading', 'intro_text',
+        'showcase_heading', 'showcase_text', 'story_heading', 'story_paragraphs',
+        'faq_items', 'contact_email', 'contact_phone', 'whatsapp_number', 'business_address',
+        'social_links', 'analytics_measurement_id', 'featured_product_slugs',
+      ];
+      for (const k of allowedKeys) {
+        if (body[k] !== undefined) {
+          if (k === 'shipping_flat_inr' || k === 'free_shipping_above_inr') {
+            setSetting(k, toMoney(body[k], 0));
+          } else if (k === 'cod_enabled' || k === 'online_payment_test_enabled') {
+            setSetting(k, Boolean(body[k]));
+          } else if (k === 'logo_url' || k === 'banner_url') {
+            if (isValidUrlOrPath(body[k])) setSetting(k, body[k].trim());
+          } else {
+            setSetting(k, body[k]);
+          }
+        }
+      }
+      return sendJson(res, 200, { settings: getPublicSettings() });
+    }
+
+    // Admin Messages & Newsletter
+    if (method === 'GET' && pathname === '/api/admin/messages') {
+      return sendJson(res, 200, { messages: db.prepare('SELECT * FROM contact_messages ORDER BY id DESC').all() });
+    }
+    const adminMsgMatch = pathname.match(/^\/api\/admin\/messages\/(\d+)$/);
+    if (method === 'PATCH' && adminMsgMatch) {
+      const body = await readJson(req);
+      const status = ['New', 'Read', 'Resolved'].includes(body.status) ? body.status : 'Read';
+      db.prepare('UPDATE contact_messages SET status = ? WHERE id = ?').run(status, Number(adminMsgMatch[1]));
+      return sendJson(res, 200, { ok: true });
+    }
+    if (method === 'GET' && pathname === '/api/admin/newsletter') {
+      return sendJson(res, 200, { subscribers: db.prepare('SELECT * FROM newsletter_subscribers ORDER BY id DESC').all() });
+    }
+
+    return sendError(res, 404, 'Admin endpoint not found.');
+  }
+
+  return sendError(res, 404, 'API endpoint not found.');
+}
+
+function serveFileSafe(res, baseDir, relPath, cacheHeader = 'public, max-age=86400') {
+  const safeRel = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
+  const fullPath = path.join(baseDir, safeRel);
+  if (!fullPath.startsWith(baseDir + path.sep) && fullPath !== baseDir) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return true;
+  }
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+    return false;
+  }
+  const ext = path.extname(fullPath).toLowerCase();
+  const mime = MIME_TYPES[ext] || 'application/octet-stream';
+  setSecurityHeaders(res);
+  res.writeHead(200, {
+    'Content-Type': mime,
+    'Cache-Control': cacheHeader,
+  });
+  fs.createReadStream(fullPath).pipe(res);
+  return true;
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const host = req.headers.host || `localhost:${config.port}`;
+    const url = new URL(req.url || '/', `http://${host}`);
+    const pathname = decodeURIComponent(url.pathname);
+
+    // 1. SEO Routes
+    if (req.method === 'GET' && pathname === '/sitemap.xml') {
+      setSecurityHeaders(res);
+      res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8' });
+      res.end(buildSitemapXml(db));
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/robots.txt') {
+      setSecurityHeaders(res);
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(buildRobotsTxt());
+      return;
+    }
+
+    // 2. API Routes
+    if (pathname.startsWith('/api/')) {
+      await handleApi(req, res, url);
+      return;
+    }
+
+    // 3. Uploaded media
+    if (pathname.startsWith('/uploads/')) {
+      const file = pathname.slice('/uploads/'.length);
+      if (serveFileSafe(res, config.uploadsDir, file, 'public, max-age=604800')) return;
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+
+    // 4. Static assets from public/
+    if (pathname !== '/' && path.extname(pathname)) {
+      const cache = pathname.startsWith('/assets/') ? 'public, max-age=604800' : 'no-cache';
+      if (serveFileSafe(res, config.publicDir, pathname.slice(1), cache)) return;
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+
+    // 5. SPA fallback with dynamic server-side SEO meta + JSON-LD
+    const seo = buildSeoPayload(db, pathname);
+    const html = injectSeoHtml(indexTemplate, seo);
+    setSecurityHeaders(res);
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-cache',
+    });
+    res.end(html);
+  } catch (err) {
+    const status = err?.status && Number.isInteger(err.status) ? err.status : 500;
+    if (status >= 500) console.error('[BOOND Server Error]', err);
+    if (!res.headersSent) {
+      sendError(res, status, status >= 500 ? 'Something went wrong on our server. Please try again.' : err.message);
+    } else {
+      res.end();
+    }
+  }
+});
+
+server.listen(config.port, config.host, () => {
+  console.log(`BOOND E-Commerce running at http://localhost:${config.port}`);
+});

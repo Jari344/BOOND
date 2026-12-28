@@ -1,0 +1,52 @@
+/* BOOND Official Brand Design Tokens */
+:root {
+  /* Core Palette from Official Logo & Banner */
+  --boond-navy: #073B70;
+  --boond-navy-dark: #052950;
+  --boond-blue: #168BD2;
+  --boond-blue-dark: #0F72B1;
+  --boond-sky: #4BB3F2;
+  --boond-light-blue: #E8F5FC;
+  --boond-saffron: #FF851B;
+  --boond-saffron-dark: #E26E08;
+  --boond-cream: #FFF9EF;
+  --boond-cream-deep: #F9F0DE;
+  --boond-leaf: #439724;
+  --boond-white: #FFFFFF;
+  --boond-ink: #152B43;
+  --boond-muted: #50657C;
+  --boond-border: rgba(7, 59, 112, 0.12);
+  --boond-border-strong: rgba(7, 59, 112, 0.22);
+
+  /* Semantic Status */
+  --status-success: #167D46;
+  --status-success-bg: #E6F6EC;
+  --status-warn: #A85B00;
+  --status-warn-bg: #FFF3DE;
+  --status-danger: #B42318;
+  --status-danger-bg: #FEECEA;
+  --status-info: #0E6BA8;
+  --status-info-bg: #E8F5FC;
+
+  /* Typography */
+  --font-display: 'Outfit', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-hindi: 'Noto Sans Devanagari', 'Kohinoor Devanagari', 'Outfit', sans-serif;
+
+  /* Elevation & Radii */
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --radius-xl: 32px;
+  --radius-pill: 999px;
+
+  --shadow-xs: 0 1px 3px rgba(7, 59, 112, 0.06);
+  --shadow-sm: 0 6px 18px rgba(7, 59, 112, 0.08);
+  --shadow-md: 0 14px 36px rgba(7, 59, 112, 0.12);
+  --shadow-lg: 0 24px 60px rgba(7, 59, 112, 0.16);
+
+  /* Layout */
+  --container-max: 1220px;
+  --header-height: 74px;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
