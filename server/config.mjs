@@ -33,15 +33,20 @@ function resolvePath(p, fallback) {
   return path.isAbsolute(chosen) ? chosen : path.join(ROOT_DIR, chosen);
 }
 
+const isVercel = Boolean(process.env.VERCEL);
+const defaultBaseUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL
+  ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+  : `http://localhost:${process.env.PORT || 3000}`;
+
 export const config = {
   port: Number(process.env.PORT || 3000),
   host: process.env.HOST || '0.0.0.0',
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd: process.env.NODE_ENV === 'production',
-  publicBaseUrl: (process.env.PUBLIC_BASE_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/+$/, ''),
-  cookieSecure: String(process.env.COOKIE_SECURE || '').toLowerCase() === 'true',
-  dbPath: resolvePath(process.env.DATABASE_PATH, 'data/boond.db'),
-  uploadsDir: resolvePath(process.env.UPLOADS_DIR, 'data/uploads'),
+  publicBaseUrl: (process.env.PUBLIC_BASE_URL || defaultBaseUrl).replace(/\/+$/, ''),
+  cookieSecure: String(process.env.COOKIE_SECURE || '').toLowerCase() === 'true' || isVercel,
+  dbPath: resolvePath(process.env.DATABASE_PATH, isVercel ? '/tmp/boond.db' : 'data/boond.db'),
+  uploadsDir: resolvePath(process.env.UPLOADS_DIR, isVercel ? '/tmp/uploads' : 'data/uploads'),
   publicDir: path.join(ROOT_DIR, 'public'),
   sessionSecret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
   sessionTtlMs: Math.max(1, Number(process.env.SESSION_TTL_HOURS || 168)) * 3600 * 1000,
