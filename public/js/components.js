@@ -78,7 +78,7 @@ export function renderProductCard(product) {
 
   return `
     <article class="product-card reveal">
-      <a href="/products/${encodeURIComponent(product.slug)}" data-link class="product-card__media" aria-label="View ${escapeHtml(product.name)}">
+      <a href="/products/${encodeURIComponent(product.slug)}" data-link class="product-card__media img-shell" aria-label="View ${escapeHtml(product.name)}">
         <img src="${escapeHtml(product.image_url)}" alt="${escapeHtml(product.name)} — ${escapeHtml(product.shape_style)} paper soap" loading="lazy" />
         <span class="product-card__badge">${Number(product.sheet_count || 50)} Sheets</span>
         ${savePct >= 1 ? `<span class="product-card__badge product-card__badge--sale">-${savePct}%</span>` : ''}
@@ -279,10 +279,12 @@ export function renderHowItWorks() {
         `).join('')}
       </div>
       <div class="steps-stage" id="steps-stage">
-        <div class="steps-stage__visual" id="steps-stage-visual">${s0.visual}</div>
-        <span class="steps-stage__badge" id="steps-stage-badge">${escapeHtml(s0.badge)}</span>
-        <h3 id="steps-stage-title">${escapeHtml(s0.stageTitle)}</h3>
-        <p class="muted" id="steps-stage-desc" style="max-width:340px;margin:0">${escapeHtml(s0.stageDesc)}</p>
+        <div class="steps-stage__content-swap" id="steps-stage-swap" style="display:flex;flex-direction:column;align-items:center">
+          <div class="steps-stage__visual" id="steps-stage-visual">${s0.visual}</div>
+          <span class="steps-stage__badge" id="steps-stage-badge">${escapeHtml(s0.badge)}</span>
+          <h3 id="steps-stage-title">${escapeHtml(s0.stageTitle)}</h3>
+          <p class="muted" id="steps-stage-desc" style="max-width:340px;margin:0">${escapeHtml(s0.stageDesc)}</p>
+        </div>
       </div>
     </div>
   `;
@@ -292,21 +294,40 @@ export function bindHowItWorks(container) {
   const root = container.querySelector('#how-it-works');
   if (!root) return;
   const btns = root.querySelectorAll('[data-step-idx]');
+  const swap = root.querySelector('#steps-stage-swap');
   const visual = root.querySelector('#steps-stage-visual');
   const badge = root.querySelector('#steps-stage-badge');
   const title = root.querySelector('#steps-stage-title');
   const desc = root.querySelector('#steps-stage-desc');
+  let swapTimer = null;
 
   btns.forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.dataset.stepIdx);
       const s = HOW_IT_WORKS_STEPS[idx];
-      if (!s) return;
-      btns.forEach((b) => b.classList.toggle('is-active', b === btn));
-      visual.innerHTML = s.visual;
-      badge.textContent = s.badge;
-      title.textContent = s.stageTitle;
-      desc.textContent = s.stageDesc;
+      if (!s || btn.classList.contains('is-active')) return;
+      btns.forEach((b) => {
+        const isCurrent = b === btn;
+        b.classList.toggle('is-active', isCurrent);
+        b.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+      });
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const applyContent = () => {
+        visual.innerHTML = s.visual;
+        badge.textContent = s.badge;
+        title.textContent = s.stageTitle;
+        desc.textContent = s.stageDesc;
+      };
+      if (reduced || !swap) {
+        applyContent();
+        return;
+      }
+      window.clearTimeout(swapTimer);
+      swap.classList.add('is-swapping');
+      swapTimer = window.setTimeout(() => {
+        applyContent();
+        swap.classList.remove('is-swapping');
+      }, 130);
     });
   });
 }

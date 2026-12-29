@@ -1,5 +1,11 @@
 import { api } from '../api.js';
 import { escapeHtml, formatINR, formatDate, toast, openModal, closeModal } from '../utils.js';
+import {
+  openOriginMenu,
+  renderOriginDropdownButton,
+  runButtonProgress,
+  openHoldConfirmModal,
+} from '../interactions.js';
 
 /* ==================== PACKAGING MATERIALS ==================== */
 export async function renderPackagingTab(host) {
@@ -102,9 +108,13 @@ export async function renderPackagingTab(host) {
               supplier_id: f.supplier_id.value ? Number(f.supplier_id.value) : null,
               notes: f.notes.value.trim(),
             };
+            const submitBtn = f.querySelector('button[type="submit"]');
             try {
-              if (isEdit) await api.put(`/api/admin/packaging/${mat.id}`, payload);
-              else await api.post('/api/admin/packaging', payload);
+              await runButtonProgress(
+                submitBtn,
+                () => (isEdit ? api.put(`/api/admin/packaging/${mat.id}`, payload) : api.post('/api/admin/packaging', payload)),
+                { loadingText: 'Saving...', successText: 'Saved', errorText: 'Retry', restoreOnSuccess: false }
+              );
               closeModal();
               toast(isEdit ? 'Packaging updated!' : 'Material added!', 'success');
               renderPackagingTab(host);
@@ -122,15 +132,26 @@ export async function renderPackagingTab(host) {
     b.addEventListener('click', () => openPkgModal(materials.find((x) => x.id === Number(b.dataset.editPkg))))
   );
   host.querySelectorAll('[data-del-pkg]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      if (!confirm('Delete this packaging material?')) return;
-      try {
-        await api.del(`/api/admin/packaging/${b.dataset.delPkg}`);
-        toast('Material removed.', 'info');
-        renderPackagingTab(host);
-      } catch (err) {
-        toast(err.message, 'error');
-      }
+    b.addEventListener('click', () => {
+      const mat = materials.find((x) => x.id === Number(b.dataset.delPkg));
+      openHoldConfirmModal({
+        title: `Delete "${mat?.name || 'Material'}"`,
+        description: 'This permanently deletes the packaging material record from inventory.',
+        detailHtml: mat ? `<strong>${escapeHtml(mat.name)}</strong> · SKU <code>${escapeHtml(mat.sku)}</code>` : '',
+        confirmLabel: 'Hold to Delete',
+        loadingText: 'Deleting...',
+        successText: 'Deleted',
+        onConfirm: async () => {
+          try {
+            await api.del(`/api/admin/packaging/${b.dataset.delPkg}`);
+            toast('Material removed.', 'info');
+            renderPackagingTab(host);
+          } catch (err) {
+            toast(err.message, 'error');
+            throw err;
+          }
+        },
+      });
     })
   );
 }
@@ -227,9 +248,13 @@ export async function renderSuppliersTab(host) {
               status: f.status.value,
               notes: f.notes.value.trim(),
             };
+            const submitBtn = f.querySelector('button[type="submit"]');
             try {
-              if (isEdit) await api.put(`/api/admin/suppliers/${sup.id}`, payload);
-              else await api.post('/api/admin/suppliers', payload);
+              await runButtonProgress(
+                submitBtn,
+                () => (isEdit ? api.put(`/api/admin/suppliers/${sup.id}`, payload) : api.post('/api/admin/suppliers', payload)),
+                { loadingText: 'Saving...', successText: 'Saved', errorText: 'Retry', restoreOnSuccess: false }
+              );
               closeModal();
               toast(isEdit ? 'Supplier updated!' : 'Supplier added!', 'success');
               renderSuppliersTab(host);
@@ -247,14 +272,25 @@ export async function renderSuppliersTab(host) {
     b.addEventListener('click', () => openSupModal(suppliers.find((x) => x.id === Number(b.dataset.editSup))))
   );
   host.querySelectorAll('[data-del-sup]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      if (!confirm('Delete this supplier?')) return;
-      try {
-        await api.del(`/api/admin/suppliers/${b.dataset.delSup}`);
-        renderSuppliersTab(host);
-      } catch (err) {
-        toast(err.message, 'error');
-      }
+    b.addEventListener('click', () => {
+      const sup = suppliers.find((x) => x.id === Number(b.dataset.delSup));
+      openHoldConfirmModal({
+        title: `Delete Supplier "${sup?.name || ''}"`,
+        description: 'This permanently deletes the supplier profile. Linked materials will be unlinked.',
+        confirmLabel: 'Hold to Delete',
+        loadingText: 'Deleting...',
+        successText: 'Deleted',
+        onConfirm: async () => {
+          try {
+            await api.del(`/api/admin/suppliers/${b.dataset.delSup}`);
+            toast('Supplier deleted.', 'info');
+            renderSuppliersTab(host);
+          } catch (err) {
+            toast(err.message, 'error');
+            throw err;
+          }
+        },
+      });
     })
   );
 }
@@ -317,12 +353,16 @@ export async function renderShippingTab(host) {
       const awb = host.querySelector(`[data-sh-awb="${id}"]`)?.value.trim() || '';
       const status = btn.dataset.shStatus;
       try {
-        await api.patch(`/api/admin/orders/${id}/status`, {
-          status,
-          courier_name: courier,
-          tracking_number: awb,
-          note: `${status}${courier ? ` via ${courier}` : ''}${awb ? ` (${awb})` : ''}`,
-        });
+        await runButtonProgress(
+          btn,
+          () => api.patch(`/api/admin/orders/${id}/status`, {
+            status,
+            courier_name: courier,
+            tracking_number: awb,
+            note: `${status}${courier ? ` via ${courier}` : ''}${awb ? ` (${awb})` : ''}`,
+          }),
+          { loadingText: 'Saving...', successText: status, errorText: 'Retry', restoreOnSuccess: false }
+        );
         toast(`Order marked ${status}!`, 'success');
         renderShippingTab(host);
       } catch (err) {
@@ -413,8 +453,13 @@ export async function renderReturnsTab(host) {
               admin_note: f.admin_note.value.trim(),
             };
             if (f.refund_amount_inr.value !== '') payload.refund_amount_inr = Number(f.refund_amount_inr.value);
+            const submitBtn = f.querySelector('button[type="submit"]');
             try {
-              await api.post('/api/admin/returns', payload);
+              await runButtonProgress(
+                submitBtn,
+                () => api.post('/api/admin/returns', payload),
+                { loadingText: 'Saving...', successText: 'Created', errorText: 'Retry', restoreOnSuccess: false }
+              );
               closeModal();
               toast('Return request created!', 'success');
               renderReturnsTab(host);
@@ -440,14 +485,26 @@ export async function renderReturnsTab(host) {
   );
 
   host.querySelectorAll('[data-del-ret]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      if (!confirm('Delete this return record?')) return;
-      try {
-        await api.del(`/api/admin/returns/${b.dataset.delRet}`);
-        renderReturnsTab(host);
-      } catch (err) {
-        toast(err.message, 'error');
-      }
+    b.addEventListener('click', () => {
+      const ret = returns.find((x) => x.id === Number(b.dataset.delRet));
+      openHoldConfirmModal({
+        title: `Delete Return Record`,
+        description: 'This permanently deletes this return/refund record.',
+        detailHtml: ret ? `Order <strong>${escapeHtml(ret.order_number)}</strong> · ${formatINR(ret.refund_amount_inr)}` : '',
+        confirmLabel: 'Hold to Delete',
+        loadingText: 'Deleting...',
+        successText: 'Deleted',
+        onConfirm: async () => {
+          try {
+            await api.del(`/api/admin/returns/${b.dataset.delRet}`);
+            toast('Return record deleted.', 'info');
+            renderReturnsTab(host);
+          } catch (err) {
+            toast(err.message, 'error');
+            throw err;
+          }
+        },
+      });
     })
   );
 }
@@ -523,16 +580,21 @@ export async function renderExpensesTab(host) {
           root.querySelector('#exp-form').addEventListener('submit', async (e) => {
             e.preventDefault();
             const f = e.target;
+            const submitBtn = f.querySelector('button[type="submit"]');
             try {
-              await api.post('/api/admin/expenses', {
-                title: f.title.value.trim(),
-                category: f.category.value,
-                amount_inr: Number(f.amount_inr.value),
-                incurred_on: f.incurred_on.value,
-                payment_mode: f.payment_mode.value,
-                vendor: f.vendor.value.trim(),
-                notes: f.notes.value.trim(),
-              });
+              await runButtonProgress(
+                submitBtn,
+                () => api.post('/api/admin/expenses', {
+                  title: f.title.value.trim(),
+                  category: f.category.value,
+                  amount_inr: Number(f.amount_inr.value),
+                  incurred_on: f.incurred_on.value,
+                  payment_mode: f.payment_mode.value,
+                  vendor: f.vendor.value.trim(),
+                  notes: f.notes.value.trim(),
+                }),
+                { loadingText: 'Saving...', successText: 'Recorded', errorText: 'Retry', restoreOnSuccess: false }
+              );
               closeModal();
               toast('Expense recorded!', 'success');
               renderExpensesTab(host);
@@ -546,14 +608,26 @@ export async function renderExpensesTab(host) {
   });
 
   host.querySelectorAll('[data-del-exp]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      if (!confirm('Delete this expense?')) return;
-      try {
-        await api.del(`/api/admin/expenses/${b.dataset.delExp}`);
-        renderExpensesTab(host);
-      } catch (err) {
-        toast(err.message, 'error');
-      }
+    b.addEventListener('click', () => {
+      const ex = expenses.find((x) => x.id === Number(b.dataset.delExp));
+      openHoldConfirmModal({
+        title: `Delete Expense`,
+        description: 'This permanently deletes this expense entry from your reports.',
+        detailHtml: ex ? `<strong>${escapeHtml(ex.title)}</strong> · ${formatINR(ex.amount_inr)}` : '',
+        confirmLabel: 'Hold to Delete',
+        loadingText: 'Deleting...',
+        successText: 'Deleted',
+        onConfirm: async () => {
+          try {
+            await api.del(`/api/admin/expenses/${b.dataset.delExp}`);
+            toast('Expense deleted.', 'info');
+            renderExpensesTab(host);
+          } catch (err) {
+            toast(err.message, 'error');
+            throw err;
+          }
+        },
+      });
     })
   );
 }
@@ -569,12 +643,7 @@ export async function renderReportsTab(host) {
         <h1>Business Reports &amp; Analytics</h1>
         <p class="muted" style="margin:0;font-size:0.9rem">Live financial rollups from SQLite orders, inventory, and expenses.</p>
       </div>
-      <div style="display:flex;gap:0.45rem;flex-wrap:wrap">
-        <a href="/api/admin/export/orders" class="btn btn--ghost btn--sm" download>Orders CSV</a>
-        <a href="/api/admin/export/products" class="btn btn--ghost btn--sm" download>Products CSV</a>
-        <a href="/api/admin/export/expenses" class="btn btn--ghost btn--sm" download>Expenses CSV</a>
-        <a href="/api/admin/export/packaging" class="btn btn--ghost btn--sm" download>Packaging CSV</a>
-      </div>
+      ${renderOriginDropdownButton({ id: 'rep-export-btn', label: 'Export CSV', ariaLabel: 'Export business reports as CSV' })}
     </div>
 
     <div class="kpi-grid">
@@ -640,4 +709,20 @@ export async function renderReportsTab(host) {
       </div>
     </div>
   `;
+
+  host.querySelector('#rep-export-btn')?.addEventListener('click', (e) => {
+    openOriginMenu({
+      trigger: e.currentTarget,
+      align: 'end',
+      ariaLabel: 'Export CSV reports',
+      items: [
+        { label: '↓ Orders CSV', href: '/api/admin/export/orders', download: true },
+        { label: '↓ Products CSV', href: '/api/admin/export/products', download: true },
+        { label: '↓ Expenses CSV', href: '/api/admin/export/expenses', download: true },
+        { label: '↓ Packaging CSV', href: '/api/admin/export/packaging', download: true },
+        { label: '↓ Suppliers CSV', href: '/api/admin/export/suppliers', download: true },
+        { label: '↓ Returns CSV', href: '/api/admin/export/returns', download: true },
+      ],
+    });
+  });
 }

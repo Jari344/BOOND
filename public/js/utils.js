@@ -27,25 +27,39 @@ export function renderStars(rating) {
   return '★'.repeat(r) + '☆'.repeat(5 - r);
 }
 
+export function prefersReducedMotion() {
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+}
+
 export function toast(message, type = 'info') {
   const region = document.getElementById('toast-region');
   if (!region) return;
   const el = document.createElement('div');
   el.className = `toast ${type === 'error' ? 'toast--error' : type === 'success' ? 'toast--success' : ''}`;
+  el.setAttribute('role', type === 'error' ? 'alert' : 'status');
   el.textContent = message;
   region.appendChild(el);
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => el.classList.add('is-mounted'));
+  });
   setTimeout(() => {
-    el.style.opacity = '0';
-    el.style.transition = 'opacity 0.25s ease';
+    el.classList.remove('is-mounted');
+    el.classList.add('is-leaving');
     setTimeout(() => el.remove(), 260);
   }, 3200);
 }
 
 let activeModalBeforeClose = null;
+let modalHideTimer = null;
+let lastFocusedBeforeModal = null;
 
 export function openModal(title, bodyHtml, { wide = false, onMount = null, onBeforeClose = null } = {}) {
   const root = document.getElementById('modal-root');
   if (!root) return;
+  window.clearTimeout(modalHideTimer);
+  if (root.hidden || !root.classList.contains('is-open')) {
+    lastFocusedBeforeModal = document.activeElement;
+  }
   activeModalBeforeClose = typeof onBeforeClose === 'function' ? onBeforeClose : null;
   root.innerHTML = `
     <div class="modal-card ${wide ? 'modal-card--wide' : ''}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
@@ -62,6 +76,18 @@ export function openModal(title, bodyHtml, { wide = false, onMount = null, onBef
     if (e.target === root) tryCloseModal();
   };
   if (typeof onMount === 'function') onMount(root);
+
+  window.requestAnimationFrame(() => {
+    root.classList.add('is-open');
+    const firstInput = root.querySelector('input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), #modal-close-btn');
+    if (firstInput) {
+      try {
+        firstInput.focus({ preventScroll: true });
+      } catch {
+        firstInput.focus();
+      }
+    }
+  });
 }
 
 export function tryCloseModal() {
@@ -77,8 +103,24 @@ export function closeModal() {
   const root = document.getElementById('modal-root');
   if (!root) return;
   activeModalBeforeClose = null;
-  root.hidden = true;
-  root.innerHTML = '';
+  root.classList.remove('is-open');
+  const prev = lastFocusedBeforeModal;
+  lastFocusedBeforeModal = null;
+  if (prev && prev.isConnected && typeof prev.focus === 'function') {
+    try {
+      prev.focus({ preventScroll: true });
+    } catch {
+      prev.focus();
+    }
+  }
+  window.clearTimeout(modalHideTimer);
+  const delay = prefersReducedMotion() ? 160 : 280;
+  modalHideTimer = window.setTimeout(() => {
+    if (!root.classList.contains('is-open')) {
+      root.hidden = true;
+      root.innerHTML = '';
+    }
+  }, delay);
 }
 
 export function analyticsTrack(eventName, params = {}) {

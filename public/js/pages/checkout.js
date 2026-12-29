@@ -1,6 +1,11 @@
 import { api } from '../api.js';
 import { state, clearCart, setCouponCode } from '../store.js';
 import { escapeHtml, formatINR, formatDate, toast, openModal, closeModal, INDIAN_STATES, analyticsTrack } from '../utils.js';
+import {
+  cardSkeletonHtml,
+  withDelayedSkeleton,
+  runButtonProgress,
+} from '../interactions.js';
 
 export async function renderCheckoutPage(container, navigate) {
   if (!state.cart.length) {
@@ -22,10 +27,15 @@ export async function renderCheckoutPage(container, navigate) {
   const s = state.settings || {};
   let quote;
   try {
-    quote = await api.post('/api/cart/quote', {
-      items: state.cart.map((i) => ({ product_id: i.product_id, variant_label: i.variant_label, quantity: i.quantity })),
-      coupon_code: state.couponCode,
-    });
+    const out = await withDelayedSkeleton(
+      container,
+      () => `<section class="page-hero"><div class="container"><h1>Complete Your Order</h1></div></section><section class="section section--cream"><div class="container checkout-grid">${cardSkeletonHtml(2)}${cardSkeletonHtml(1)}</div></section>`,
+      () => api.post('/api/cart/quote', {
+        items: state.cart.map((i) => ({ product_id: i.product_id, variant_label: i.variant_label, quantity: i.quantity })),
+        coupon_code: state.couponCode,
+      })
+    );
+    quote = out.result;
   } catch (err) {
     container.innerHTML = `<section class="section"><div class="container"><div class="empty-state-box"><p>${escapeHtml(err.message)}</p></div></div></section>`;
     return;
@@ -150,33 +160,58 @@ export async function renderCheckoutPage(container, navigate) {
     });
   });
 
-  container.querySelector('#co-coupon-apply')?.addEventListener('click', async () => {
+  container.querySelector('#co-coupon-apply')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
     const code = container.querySelector('#co-coupon-input').value.trim().toUpperCase();
-    setCouponCode(code);
-    renderCheckoutPage(container, navigate);
+    if (!code) {
+      setCouponCode('');
+      renderCheckoutPage(container, navigate);
+      return;
+    }
+    try {
+      await runButtonProgress(
+        btn,
+        async () => {
+          await api.post('/api/coupons/validate', { code, subtotal_inr: quote.subtotal_inr });
+          setCouponCode(code);
+          toast(`Coupon ${code} applied!`, 'success');
+        },
+        { loadingText: 'Checking...', successText: 'Applied', errorText: 'Invalid', restoreOnSuccess: false }
+      );
+      renderCheckoutPage(container, navigate);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
   });
 
   container.querySelector('#checkout-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target;
     const btn = container.querySelector('#co-submit-btn');
-    btn.disabled = true;
-    btn.textContent = 'Processing order...';
 
     try {
-      const res = await api.post('/api/orders', {
-        customer_name: form.customer_name.value.trim(),
-        customer_phone: form.customer_phone.value.trim(),
-        customer_email: form.customer_email.value.trim(),
-        address_line: form.address_line.value.trim(),
-        city: form.city.value.trim(),
-        state: form.state.value,
-        pincode: form.pincode.value.trim(),
-        notes: form.notes.value.trim(),
-        payment_method: selectedPayment,
-        coupon_code: state.couponCode,
-        items: state.cart.map((i) => ({ product_id: i.product_id, variant_label: i.variant_label, quantity: i.quantity })),
-      });
+      const res = await runButtonProgress(
+        btn,
+        () => api.post('/api/orders', {
+          customer_name: form.customer_name.value.trim(),
+          customer_phone: form.customer_phone.value.trim(),
+          customer_email: form.customer_email.value.trim(),
+          address_line: form.address_line.value.trim(),
+          city: form.city.value.trim(),
+          state: form.state.value,
+          pincode: form.pincode.value.trim(),
+          notes: form.notes.value.trim(),
+          payment_method: selectedPayment,
+          coupon_code: state.couponCode,
+          items: state.cart.map((i) => ({ product_id: i.product_id, variant_label: i.variant_label, quantity: i.quantity })),
+        }),
+        {
+          loadingText: 'Placing order...',
+          successText: 'Order Placed',
+          errorText: 'Order Failed',
+          restoreOnSuccess: false,
+        }
+      );
 
       clearCart();
       // Refresh stock counts locally in background
@@ -192,8 +227,6 @@ export async function renderCheckoutPage(container, navigate) {
       }
     } catch (err) {
       toast(err.message, 'error');
-      btn.disabled = false;
-      btn.textContent = `Place Order • ${formatINR(quote.total_inr)}`;
     }
   });
 }
@@ -218,13 +251,26 @@ function openTestGatewayModal(order, intent, onDone) {
     `,
     {
       onMount: (root) => {
-        const handleSim = async (outcome) => {
+        const handleSim = async (outcome, triggerBtn) => {
+          const otherBtn = root.querySelector(outcome === 'success' ? '#gw-verify-fail' : '#gw-verify-ok');
+          if (otherBtn) otherBtn.disabled = true;
           try {
-            const sim = await api.post('/api/payments/simulate-test', {
-              provider_order_id: intent.provider_order_id,
-              outcome,
-            });
-            const ver = await api.post('/api/payments/verify-test', sim.callback_payload);
+            const ver = await runButtonProgress(
+              triggerBtn,
+              async () => {
+                const sim = await api.post('/api/payments/simulate-test', {
+                  provider_order_id: intent.provider_order_id,
+                  outcome,
+                });
+                return api.post('/api/payments/verify-test', sim.callback_payload);
+              },
+              {
+                loadingText: 'Verifying...',
+                successText: 'Verified',
+                errorText: 'Failed',
+                restoreOnSuccess: false,
+              }
+            );
             closeModal();
             toast('Payment signature verified! Order confirmed.', 'success');
             onDone(ver.order);
@@ -234,8 +280,8 @@ function openTestGatewayModal(order, intent, onDone) {
             onDone(err.data?.details?.order || order);
           }
         };
-        root.querySelector('#gw-verify-ok')?.addEventListener('click', () => handleSim('success'));
-        root.querySelector('#gw-verify-fail')?.addEventListener('click', () => handleSim('failed'));
+        root.querySelector('#gw-verify-ok')?.addEventListener('click', (e) => handleSim('success', e.currentTarget));
+        root.querySelector('#gw-verify-fail')?.addEventListener('click', (e) => handleSim('failed', e.currentTarget));
         root.querySelector('#gw-pay-later')?.addEventListener('click', () => {
           closeModal();
           onDone(order);

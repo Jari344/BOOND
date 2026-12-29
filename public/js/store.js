@@ -50,18 +50,28 @@ export function setCouponCode(code) {
 }
 
 let syncTimer = null;
+function buildServerCartPayload() {
+  return {
+    items: state.cart.map((i) => ({
+      product_id: i.product_id,
+      variant_label: i.variant_label,
+      quantity: i.quantity,
+    })),
+  };
+}
+
 function scheduleServerCartSync() {
   if (!state.user) return;
   clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
-    api.put('/api/cart', {
-      items: state.cart.map((i) => ({
-        product_id: i.product_id,
-        variant_label: i.variant_label,
-        quantity: i.quantity,
-      })),
-    }).catch(() => {});
+    api.put('/api/cart', buildServerCartPayload()).catch(() => {});
   }, 250);
+}
+
+export async function syncServerCartNow() {
+  if (!state.user) return null;
+  clearTimeout(syncTimer);
+  return api.put('/api/cart', buildServerCartPayload());
 }
 
 export async function bootstrapStore() {
@@ -133,11 +143,12 @@ export function getCartSubtotal() {
 export function addToCart(product, { variantLabel = '', quantity = 1, openDrawer = true } = {}) {
   if (!product || product.stock <= 0) {
     toast('Sorry, this edition is currently out of stock.', 'error');
-    return;
+    return { added: false, synced: false, promise: null };
   }
   const chosenVariant = variantLabel || product.variants?.[0]?.label || 'Standard Pack';
   const vMatch = product.variants?.find((v) => v.label === chosenVariant);
   const price = vMatch ? Number(vMatch.price_inr) : Number(product.price_inr);
+  const prevCart = state.cart.map((i) => ({ ...i }));
 
   const existing = state.cart.find(
     (i) => i.product_id === product.id && i.variant_label === chosenVariant
@@ -146,7 +157,7 @@ export function addToCart(product, { variantLabel = '', quantity = 1, openDrawer
     const nextQty = Math.min(product.stock, existing.quantity + quantity);
     if (nextQty === existing.quantity) {
       toast(`Maximum available stock (${product.stock}) reached in bag.`, 'error');
-      return;
+      return { added: false, synced: false, promise: null };
     }
     existing.quantity = nextQty;
   } else {
@@ -162,14 +173,37 @@ export function addToCart(product, { variantLabel = '', quantity = 1, openDrawer
     });
   }
   saveLocalCart();
-  scheduleServerCartSync();
-  notify();
-  bumpCartBadge();
-  toast(`${product.name} added to your bag!`, 'success');
-  analyticsTrack('add_to_cart', { item_name: product.name, value: price, quantity });
-  if (openDrawer) {
-    window.dispatchEvent(new CustomEvent('boond:open-cart'));
+
+  const finishSuccess = () => {
+    notify();
+    bumpCartBadge();
+    toast(`${product.name} added to your bag!`, 'success');
+    analyticsTrack('add_to_cart', { item_name: product.name, value: price, quantity });
+    if (openDrawer) {
+      window.setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('boond:open-cart'));
+      }, 180);
+    }
+  };
+
+  if (state.user) {
+    const promise = syncServerCartNow()
+      .then(() => {
+        finishSuccess();
+        return { added: true, synced: true };
+      })
+      .catch((err) => {
+        state.cart = prevCart;
+        saveLocalCart();
+        notify();
+        toast(err.message || 'Could not update your cart. Please try again.', 'error');
+        throw err;
+      });
+    return { added: true, synced: true, promise };
   }
+
+  finishSuccess();
+  return { added: true, synced: false, promise: null };
 }
 
 export function updateCartQty(productId, variantLabel, delta) {

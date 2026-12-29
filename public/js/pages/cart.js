@@ -1,6 +1,12 @@
 import { api } from '../api.js';
 import { state, updateCartQty, removeFromCart, getCartSubtotal, setCouponCode } from '../store.js';
 import { escapeHtml, formatINR, toast } from '../utils.js';
+import {
+  cardSkeletonHtml,
+  withDelayedSkeleton,
+  hydrateProgressiveImages,
+  runButtonProgress,
+} from '../interactions.js';
 
 export function renderCartDrawer() {
   const body = document.getElementById('cart-drawer-body');
@@ -42,7 +48,7 @@ export function renderCartDrawer() {
     </div>
     ${state.cart.map((item) => `
       <div class="cart-item">
-        <a href="/products/${encodeURIComponent(item.slug)}" data-link data-close-cart>
+        <a href="/products/${encodeURIComponent(item.slug)}" data-link data-close-cart class="img-shell" style="width:74px;height:74px;border-radius:var(--radius-sm);display:block">
           <img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.name)}" class="cart-item__img" />
         </a>
         <div>
@@ -83,10 +89,11 @@ export function renderCartDrawer() {
   body.querySelectorAll('[data-cart-rem]').forEach((b) =>
     b.addEventListener('click', () => removeFromCart(Number(b.dataset.cartRem), b.dataset.variant))
   );
+  hydrateProgressiveImages(body);
 }
 
 export async function renderCartPage(container) {
-  async function draw() {
+  async function draw({ isInitial = false } = {}) {
     if (!state.cart.length) {
       container.innerHTML = `
         <section class="page-hero"><div class="container"><h1>Your Shopping Cart</h1></div></section>
@@ -105,10 +112,20 @@ export async function renderCartPage(container) {
 
     let quote;
     try {
-      quote = await api.post('/api/cart/quote', {
+      const fetchQuote = () => api.post('/api/cart/quote', {
         items: state.cart.map((i) => ({ product_id: i.product_id, variant_label: i.variant_label, quantity: i.quantity })),
         coupon_code: state.couponCode,
       });
+      if (isInitial) {
+        const out = await withDelayedSkeleton(
+          container,
+          () => `<section class="page-hero"><div class="container"><h1>Your Shopping Cart</h1></div></section><section class="section section--cream"><div class="container checkout-grid">${cardSkeletonHtml(2)}${cardSkeletonHtml(1)}</div></section>`,
+          fetchQuote
+        );
+        quote = out.result;
+      } else {
+        quote = await fetchQuote();
+      }
     } catch {
       quote = {
         items: state.cart.map((i) => ({ ...i, line_total_inr: i.unit_price_inr * i.quantity })),
@@ -128,7 +145,7 @@ export async function renderCartPage(container) {
           <div class="card">
             ${quote.items.map((item) => `
               <div class="cart-item" style="grid-template-columns:88px 1fr">
-                <a href="/products/${encodeURIComponent(item.slug)}" data-link>
+                <a href="/products/${encodeURIComponent(item.slug)}" data-link class="img-shell" style="width:88px;height:88px;border-radius:var(--radius-sm);display:block">
                   <img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.name)}" class="cart-item__img" style="width:88px;height:88px" />
                 </a>
                 <div>
@@ -182,13 +199,20 @@ export async function renderCartPage(container) {
     container.querySelectorAll('[data-p-rem]').forEach((b) =>
       b.addEventListener('click', () => { removeFromCart(Number(b.dataset.pRem), b.dataset.variant); draw(); })
     );
-    container.querySelector('#cart-coupon-apply')?.addEventListener('click', async () => {
+    container.querySelector('#cart-coupon-apply')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
       const code = container.querySelector('#cart-coupon-input').value.trim().toUpperCase();
       if (!code) { setCouponCode(''); draw(); return; }
       try {
-        await api.post('/api/coupons/validate', { code, subtotal_inr: quote.subtotal_inr });
-        setCouponCode(code);
-        toast(`Coupon ${code} applied!`, 'success');
+        await runButtonProgress(
+          btn,
+          async () => {
+            await api.post('/api/coupons/validate', { code, subtotal_inr: quote.subtotal_inr });
+            setCouponCode(code);
+            toast(`Coupon ${code} applied!`, 'success');
+          },
+          { loadingText: 'Checking...', successText: 'Applied', errorText: 'Invalid', restoreOnSuccess: false }
+        );
         draw();
       } catch (err) {
         toast(err.message, 'error');
@@ -198,7 +222,8 @@ export async function renderCartPage(container) {
       setCouponCode('');
       draw();
     });
+    hydrateProgressiveImages(container);
   }
 
-  await draw();
+  await draw({ isInitial: true });
 }

@@ -3,13 +3,27 @@ import { state, addToCart } from '../store.js';
 import { escapeHtml, formatINR, formatDate, renderStars, toast, analyticsTrack } from '../utils.js';
 import { renderProductCard } from '../components.js';
 import { refreshReveals } from '../parallax.js';
+import {
+  pdpSkeletonHtml,
+  withDelayedSkeleton,
+  triggerHandoffEnter,
+  hydrateProgressiveImages,
+  runButtonProgress,
+  flashButtonSuccess,
+} from '../interactions.js';
 
 export async function renderProductDetailPage(container, slug, navigate) {
-  container.innerHTML = '<section class="section"><div class="container"><p class="muted">Loading product details...</p></div></section>';
-
   let data;
+  let showedSkeleton = false;
   try {
-    data = await api.get(`/api/products/${encodeURIComponent(slug)}`);
+    const out = await withDelayedSkeleton(
+      container,
+      pdpSkeletonHtml,
+      () => api.get(`/api/products/${encodeURIComponent(slug)}`),
+      { delayMs: 85, minShowMs: 180 }
+    );
+    data = out.result;
+    showedSkeleton = out.showedSkeleton;
   } catch {
     container.innerHTML = `
       <section class="section">
@@ -66,13 +80,13 @@ export async function renderProductDetailPage(container, slug, navigate) {
         <div class="pdp-grid">
           <!-- Gallery with Image Zoom -->
           <div class="pdp-gallery">
-            <div class="pdp-gallery__main" id="pdp-zoom-box" title="Click or hover to zoom">
+            <div class="pdp-gallery__main img-shell" id="pdp-zoom-box" title="Click or hover to zoom">
               <img src="${escapeHtml(gallery[0])}" alt="${escapeHtml(product.name)}" id="pdp-main-img" />
             </div>
             <p class="muted" style="font-size:0.8rem;margin:0.45rem 0 0;text-align:center">Tip: Hover (or tap) image to zoom in</p>
             <div class="pdp-gallery__thumbs">
               ${gallery.map((imgUrl, i) => `
-                <button type="button" class="pdp-thumb ${i === 0 ? 'is-active' : ''}" data-thumb="${escapeHtml(imgUrl)}" aria-label="View image ${i + 1}">
+                <button type="button" class="pdp-thumb img-shell ${i === 0 ? 'is-active' : ''}" data-thumb="${escapeHtml(imgUrl)}" aria-label="View image ${i + 1}">
                   <img src="${escapeHtml(imgUrl)}" alt="${escapeHtml(product.name)} view ${i + 1}" />
                 </button>
               `).join('')}
@@ -237,10 +251,21 @@ export async function renderProductDetailPage(container, slug, navigate) {
   // Gallery thumbnail switching & zoom
   const zoomBox = container.querySelector('#pdp-zoom-box');
   const mainImg = container.querySelector('#pdp-main-img');
+  hydrateProgressiveImages(container);
+  if (showedSkeleton) triggerHandoffEnter(container.querySelector('.pdp-grid'));
+
   container.querySelectorAll('[data-thumb]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      mainImg.src = btn.dataset.thumb;
+      const nextUrl = btn.dataset.thumb;
+      if (mainImg.getAttribute('src') === nextUrl) return;
       container.querySelectorAll('[data-thumb]').forEach((b) => b.classList.toggle('is-active', b === btn));
+      zoomBox.classList.remove('is-loaded', 'is-error');
+      zoomBox.querySelector('.img-shell__fallback')?.remove();
+      mainImg.classList.add('is-switching');
+      mainImg.dataset.imgHydrated = '0';
+      mainImg.src = nextUrl;
+      hydrateProgressiveImages(zoomBox.parentElement);
+      window.setTimeout(() => mainImg.classList.remove('is-switching'), 160);
     });
   });
   zoomBox.addEventListener('mousemove', (e) => {
@@ -279,12 +304,37 @@ export async function renderProductDetailPage(container, slug, navigate) {
     qtyVal.textContent = String(qty);
   });
 
-  // Add to cart & Buy Now
-  container.querySelector('#pdp-add-btn')?.addEventListener('click', () => {
-    addToCart(product, { variantLabel: selectedVariant.label, quantity: qty, openDrawer: true });
+  // Add to cart & Buy Now with real Button-to-Progress state
+  container.querySelector('#pdp-add-btn')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    const result = addToCart(product, { variantLabel: selectedVariant.label, quantity: qty, openDrawer: true });
+    if (!result.added) return;
+    if (result.promise) {
+      runButtonProgress(btn, () => result.promise, {
+        loadingText: 'Adding...',
+        successText: 'Added to Bag',
+        errorText: 'Retry',
+      }).catch(() => {});
+    } else {
+      flashButtonSuccess(btn, 'Added to Bag', 950);
+    }
   });
-  container.querySelector('#pdp-buy-btn')?.addEventListener('click', () => {
-    addToCart(product, { variantLabel: selectedVariant.label, quantity: qty, openDrawer: false });
+  container.querySelector('#pdp-buy-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const result = addToCart(product, { variantLabel: selectedVariant.label, quantity: qty, openDrawer: false });
+    if (!result.added) return;
+    if (result.promise) {
+      try {
+        await runButtonProgress(btn, () => result.promise, {
+          loadingText: 'Preparing...',
+          successText: 'Ready',
+          errorText: 'Retry',
+          restoreOnSuccess: false,
+        });
+      } catch {
+        return;
+      }
+    }
     navigate('/checkout');
   });
 
@@ -293,24 +343,27 @@ export async function renderProductDetailPage(container, slug, navigate) {
     e.preventDefault();
     const form = e.target;
     const btn = form.querySelector('button[type="submit"]');
-    btn.disabled = true;
     try {
-      const res = await api.post(`/api/products/${encodeURIComponent(product.slug)}/reviews`, {
-        author_name: form.author_name.value.trim(),
-        author_email: form.author_email.value.trim(),
-        rating: Number(form.rating.value),
-        title: form.title.value.trim(),
-        comment: form.comment.value.trim(),
-      });
-      reviews = [res.review, ...reviews];
-      state.reviews = [{ ...res.review, product_name: product.name, product_slug: product.slug }, ...state.reviews];
-      paintReviews();
-      form.reset();
-      toast('Thank you! Your review has been posted.', 'success');
+      await runButtonProgress(
+        btn,
+        async () => {
+          const res = await api.post(`/api/products/${encodeURIComponent(product.slug)}/reviews`, {
+            author_name: form.author_name.value.trim(),
+            author_email: form.author_email.value.trim(),
+            rating: Number(form.rating.value),
+            title: form.title.value.trim(),
+            comment: form.comment.value.trim(),
+          });
+          reviews = [res.review, ...reviews];
+          state.reviews = [{ ...res.review, product_name: product.name, product_slug: product.slug }, ...state.reviews];
+          paintReviews();
+          form.reset();
+          toast('Thank you! Your review has been posted.', 'success');
+        },
+        { loadingText: 'Posting...', successText: 'Review Posted', errorText: 'Retry' }
+      );
     } catch (err) {
       toast(err.message, 'error');
-    } finally {
-      btn.disabled = false;
     }
   });
 

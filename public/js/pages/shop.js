@@ -3,11 +3,28 @@ import { api } from '../api.js';
 import { escapeHtml } from '../utils.js';
 import { renderProductCard } from '../components.js';
 import { refreshReveals } from '../parallax.js';
+import {
+  initPillTabs,
+  updatePillTabs,
+  productGridSkeletonHtml,
+  withDelayedSkeleton,
+  triggerHandoffEnter,
+  hydrateProgressiveImages,
+  renderOriginDropdownButton,
+  bindOriginDropdownButton,
+} from '../interactions.js';
+
+const SORT_OPTIONS = [
+  { value: 'featured', label: 'Featured', triggerLabel: 'Sort: Featured' },
+  { value: 'price_asc', label: 'Price: Low to High', triggerLabel: 'Sort: Low → High' },
+  { value: 'price_desc', label: 'Price: High to Low', triggerLabel: 'Sort: High → Low' },
+  { value: 'name', label: 'Name: A–Z', triggerLabel: 'Sort: A–Z' },
+];
 
 export function renderShopPage(container, query = {}) {
   const initialCategory = query.category || '';
   const initialSearch = query.search || '';
-  const initialSort = query.sort || 'featured';
+  const initialSort = SORT_OPTIONS.some((o) => o.value === query.sort) ? query.sort : 'featured';
 
   container.innerHTML = `
     <section class="page-hero">
@@ -21,21 +38,18 @@ export function renderShopPage(container, query = {}) {
     <section class="section section--cream">
       <div class="container">
         <div class="filter-bar">
-          <div class="chip-group" id="shop-cats">
-            <button type="button" class="chip ${!initialCategory ? 'is-active' : ''}" data-cat="">All (${state.products.length})</button>
+          <div class="chip-group" id="shop-cats" role="tablist" aria-label="Filter by category">
+            <button type="button" role="tab" aria-selected="${!initialCategory ? 'true' : 'false'}" class="chip ${!initialCategory ? 'is-active' : ''}" data-cat="">All (${state.products.length})</button>
             ${state.categories.map((c) => `
-              <button type="button" class="chip ${initialCategory === c.slug ? 'is-active' : ''}" data-cat="${escapeHtml(c.slug)}">${escapeHtml(c.name)}</button>
+              <button type="button" role="tab" aria-selected="${initialCategory === c.slug ? 'true' : 'false'}" class="chip ${initialCategory === c.slug ? 'is-active' : ''}" data-cat="${escapeHtml(c.slug)}">${escapeHtml(c.name)}</button>
             `).join('')}
           </div>
           <div style="display:flex;flex-wrap:wrap;gap:0.65rem;align-items:center">
-            <input type="search" id="shop-search" placeholder="Search editions..." value="${escapeHtml(initialSearch)}"
-              style="padding:0.55rem 0.9rem;border-radius:999px;border:1.5px solid var(--boond-border-strong);background:#fff;min-width:190px" />
-            <select id="shop-sort" style="padding:0.55rem 0.9rem;border-radius:999px;border:1.5px solid var(--boond-border-strong);background:#fff">
-              <option value="featured" ${initialSort === 'featured' ? 'selected' : ''}>Sort: Featured</option>
-              <option value="price_asc" ${initialSort === 'price_asc' ? 'selected' : ''}>Price: Low to High</option>
-              <option value="price_desc" ${initialSort === 'price_desc' ? 'selected' : ''}>Price: High to Low</option>
-              <option value="name" ${initialSort === 'name' ? 'selected' : ''}>Name: A–Z</option>
-            </select>
+            <div class="shop-search-wrap ${initialSearch ? 'has-value' : ''}" id="shop-search-wrap">
+              <input type="search" id="shop-search" placeholder="Search editions..." enterkeyhint="search" value="${escapeHtml(initialSearch)}" aria-label="Search shop editions" />
+              <button type="button" class="shop-search-clear" id="shop-search-clear" aria-label="Clear shop search">×</button>
+            </div>
+            ${renderOriginDropdownButton({ id: 'shop-sort-btn', label: 'Sort: Featured', ariaLabel: 'Sort products' })}
           </div>
         </div>
 
@@ -47,36 +61,90 @@ export function renderShopPage(container, query = {}) {
   let currentCat = initialCategory;
   let currentSearch = initialSearch;
   let currentSort = initialSort;
-  const grid = container.querySelector('#shop-grid');
+  let reqSeq = 0;
 
-  async function loadProducts() {
+  const grid = container.querySelector('#shop-grid');
+  const catsEl = container.querySelector('#shop-cats');
+  const searchWrap = container.querySelector('#shop-search-wrap');
+  const searchInput = container.querySelector('#shop-search');
+  const sortBtn = container.querySelector('#shop-sort-btn');
+
+  // 3. Sliding Pill Glide on Category Chips
+  initPillTabs(catsEl, { itemSelector: '.chip', activeClass: 'is-active', keyboardNav: true });
+
+  // 5. Origin-Aware Sort Menu
+  const sortControl = bindOriginDropdownButton(sortBtn, {
+    options: SORT_OPTIONS,
+    getValue: () => currentSort,
+    align: 'end',
+    ariaLabel: 'Sort products',
+    onChange: (val) => {
+      currentSort = val;
+      loadProducts();
+    },
+  });
+
+  const syncCatSelection = (slug) => {
+    container.querySelectorAll('#shop-cats .chip').forEach((b) => {
+      const active = (b.dataset.cat || '') === slug;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    updatePillTabs(catsEl);
+  };
+
+  function paintProducts(products, { animateHandoff = false } = {}) {
+    if (!products.length) {
+      grid.innerHTML = `
+        <div class="empty-state-box" style="grid-column:1/-1">
+          <h3>No editions matched your search</h3>
+          <p class="muted">Try clearing your filters to view all BOOND paper soap shapes.</p>
+          <button type="button" class="btn btn--primary btn--sm" id="shop-reset-btn">Reset Filters</button>
+        </div>
+      `;
+      if (animateHandoff) triggerHandoffEnter(grid);
+      grid.querySelector('#shop-reset-btn')?.addEventListener('click', () => {
+        currentCat = '';
+        currentSearch = '';
+        currentSort = 'featured';
+        if (searchInput) searchInput.value = '';
+        searchWrap?.classList.remove('has-value');
+        sortControl?.syncLabel?.();
+        syncCatSelection('');
+        loadProducts();
+      });
+      return;
+    }
+    grid.innerHTML = products.map(renderProductCard).join('');
+    hydrateProgressiveImages(grid);
+    if (animateHandoff) triggerHandoffEnter(grid);
+    refreshReveals();
+  }
+
+  async function loadProducts({ initial = false } = {}) {
+    const seq = ++reqSeq;
+    // Skip skeleton & network wait when default catalog is already cached in memory
+    if (initial && state.loaded && !currentCat && !currentSearch && currentSort === 'featured' && state.products.length) {
+      paintProducts(state.products, { animateHandoff: false });
+      return;
+    }
+
     const params = new URLSearchParams();
     if (currentCat) params.set('category', currentCat);
     if (currentSearch) params.set('search', currentSearch);
     if (currentSort) params.set('sort', currentSort);
-    grid.innerHTML = '<p class="muted">Loading editions...</p>';
+
     try {
-      const data = await api.get(`/api/products?${params.toString()}`);
-      if (!data.products.length) {
-        grid.innerHTML = `
-          <div class="empty-state-box" style="grid-column:1/-1">
-            <h3>No editions matched your search</h3>
-            <p class="muted">Try clearing your filters to view all BOOND paper soap shapes.</p>
-            <button type="button" class="btn btn--primary btn--sm" id="shop-reset-btn">Reset Filters</button>
-          </div>
-        `;
-        grid.querySelector('#shop-reset-btn')?.addEventListener('click', () => {
-          currentCat = ''; currentSearch = ''; currentSort = 'featured';
-          container.querySelector('#shop-search').value = '';
-          container.querySelector('#shop-sort').value = 'featured';
-          container.querySelectorAll('#shop-cats .chip').forEach((b) => b.classList.toggle('is-active', !b.dataset.cat));
-          loadProducts();
-        });
-        return;
-      }
-      grid.innerHTML = data.products.map(renderProductCard).join('');
-      refreshReveals();
+      const { result, showedSkeleton } = await withDelayedSkeleton(
+        grid,
+        () => productGridSkeletonHtml(Math.min(6, Math.max(3, state.products.length || 3))),
+        () => api.get(`/api/products?${params.toString()}`),
+        { delayMs: 90, minShowMs: 180 }
+      );
+      if (seq !== reqSeq) return;
+      paintProducts(result.products || [], { animateHandoff: showedSkeleton || !initial });
     } catch (err) {
+      if (seq !== reqSeq) return;
       grid.innerHTML = `<div class="empty-state-box" style="grid-column:1/-1"><p>${escapeHtml(err.message)}</p></div>`;
     }
   }
@@ -84,24 +152,40 @@ export function renderShopPage(container, query = {}) {
   container.querySelectorAll('#shop-cats .chip').forEach((btn) => {
     btn.addEventListener('click', () => {
       currentCat = btn.dataset.cat || '';
-      container.querySelectorAll('#shop-cats .chip').forEach((b) => b.classList.toggle('is-active', b === btn));
+      syncCatSelection(currentCat);
       loadProducts();
     });
   });
 
   let searchTimer = null;
-  container.querySelector('#shop-search')?.addEventListener('input', (e) => {
+  searchInput?.addEventListener('input', (e) => {
+    const val = e.target.value;
+    searchWrap?.classList.toggle('has-value', val.length > 0);
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
-      currentSearch = e.target.value.trim();
+      currentSearch = val.trim();
       loadProducts();
-    }, 200);
+    }, 190);
   });
 
-  container.querySelector('#shop-sort')?.addEventListener('change', (e) => {
-    currentSort = e.target.value;
+  searchInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && searchInput.value) {
+      e.preventDefault();
+      searchInput.value = '';
+      searchWrap?.classList.remove('has-value');
+      currentSearch = '';
+      loadProducts();
+    }
+  });
+
+  container.querySelector('#shop-search-clear')?.addEventListener('click', () => {
+    if (!searchInput) return;
+    searchInput.value = '';
+    searchWrap?.classList.remove('has-value');
+    currentSearch = '';
+    searchInput.focus();
     loadProducts();
   });
 
-  loadProducts();
+  loadProducts({ initial: true });
 }

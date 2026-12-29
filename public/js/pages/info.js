@@ -2,6 +2,7 @@ import { state } from '../store.js';
 import { api } from '../api.js';
 import { escapeHtml, toast } from '../utils.js';
 import { renderWhyFeatures, renderHowItWorks, bindHowItWorks, renderFaqSection } from '../components.js';
+import { runButtonProgress } from '../interactions.js';
 
 export function renderStoryPage(container) {
   const s = state.settings || {};
@@ -138,21 +139,24 @@ export function renderContactPage(container) {
     e.preventDefault();
     const form = e.target;
     const btn = form.querySelector('button[type="submit"]');
-    btn.disabled = true;
     try {
-      const res = await api.post('/api/contact', {
-        name: form.name.value.trim(),
-        email: form.email.value.trim(),
-        phone: form.phone.value.trim(),
-        subject: form.subject.value,
-        message: form.message.value.trim(),
-      });
-      form.reset();
-      toast(res.message || 'Message received!', 'success');
+      await runButtonProgress(
+        btn,
+        async () => {
+          const res = await api.post('/api/contact', {
+            name: form.name.value.trim(),
+            email: form.email.value.trim(),
+            phone: form.phone.value.trim(),
+            subject: form.subject.value,
+            message: form.message.value.trim(),
+          });
+          form.reset();
+          toast(res.message || 'Message received!', 'success');
+        },
+        { loadingText: 'Sending...', successText: 'Message Sent', errorText: 'Retry' }
+      );
     } catch (err) {
       toast(err.message, 'error');
-    } finally {
-      btn.disabled = false;
     }
   });
 }

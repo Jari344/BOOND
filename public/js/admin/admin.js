@@ -2,6 +2,23 @@ import { api } from '../api.js';
 import { state, notify } from '../store.js';
 import { escapeHtml, formatINR, formatDate, renderStars, toast, openModal, closeModal, ORDER_STATUSES } from '../utils.js';
 import {
+  initPillTabs,
+  updatePillTabs,
+  renderToggleSwitch,
+  bindToggleSwitches,
+  openOriginMenu,
+  closeAllOriginMenus,
+  renderOriginDropdownButton,
+  bindOriginDropdownButton,
+  runButtonProgress,
+  openHoldConfirmModal,
+  adminDashboardSkeletonHtml,
+  tableSkeletonHtml,
+  withDelayedSkeleton,
+  triggerHandoffEnter,
+  hydrateProgressiveImages,
+} from '../interactions.js';
+import {
   renderPackagingTab,
   renderSuppliersTab,
   renderShippingTab,
@@ -83,32 +100,72 @@ export async function renderAdminPage(container, navigate) {
       </aside>
 
       <div class="admin-main">
-        <div class="admin-mobile-tabs" id="admin-mobile-tabs">
-          ${TABS.map((t) => `<button type="button" data-tab="${t.id}" class="${activeTab === t.id ? 'is-active' : ''}">${escapeHtml(t.label)}</button>`).join('')}
-          <a href="/" data-link style="flex-shrink:0;padding:0.5rem 0.9rem;border-radius:999px;border:1px solid var(--boond-border-strong);background:#fff;color:var(--boond-navy);font-weight:600;font-size:0.84rem">Store ↗</a>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.85rem;flex-wrap:wrap">
+          <div class="admin-mobile-tabs" id="admin-mobile-tabs" role="tablist" aria-label="Admin sections" style="margin-bottom:0;flex:1;min-width:0">
+            ${TABS.map((t) => `<button type="button" role="tab" aria-selected="${activeTab === t.id}" data-tab="${t.id}" class="${activeTab === t.id ? 'is-active' : ''}">${escapeHtml(t.label)}</button>`).join('')}
+          </div>
+          <div style="margin-left:auto">
+            ${renderOriginDropdownButton({ id: 'admin-quick-menu-btn', label: state.user?.name ? `${String(state.user.name).split(/\s+/)[0]} · Actions` : 'Admin Actions', ariaLabel: 'Admin quick actions menu' })}
+          </div>
         </div>
         <div id="admin-content"></div>
       </div>
     </div>
   `;
 
-  const switchTab = (tabId) => {
-    activeTab = tabId;
-    container.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === tabId));
-    loadTabContent(container.querySelector('#admin-content'), container, navigate);
-  };
+  const sideNav = container.querySelector('#admin-nav');
+  const mobileTabs = container.querySelector('#admin-mobile-tabs');
+  initPillTabs(sideNav, { itemSelector: 'button[data-tab]', activeClass: 'is-active', keyboardNav: true });
+  initPillTabs(mobileTabs, { itemSelector: 'button[data-tab]', activeClass: 'is-active', keyboardNav: true });
 
-  container.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
-  container.querySelector('#admin-logout-btn')?.addEventListener('click', async () => {
+  const doSignOut = async (btn) => {
     try {
-      await api.post('/api/auth/logout');
+      if (btn) {
+        await runButtonProgress(btn, () => api.post('/api/auth/logout'), { loadingText: 'Signing out...', successText: 'Signed out', restoreOnSuccess: false });
+      } else {
+        await api.post('/api/auth/logout');
+      }
     } catch {
       // Clear local state even if server logout fails
     }
     state.user = null;
     notify();
     renderAdminLogin(container, navigate);
+  };
+
+  const switchTab = (tabId) => {
+    closeAllOriginMenus({ restoreFocus: false });
+    activeTab = tabId;
+    container.querySelectorAll('[data-tab]').forEach((b) => {
+      const isAct = b.dataset.tab === tabId;
+      b.classList.toggle('is-active', isAct);
+      if (b.getAttribute('role') === 'tab') b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+    updatePillTabs(sideNav, { scrollIntoView: false });
+    updatePillTabs(mobileTabs, { scrollIntoView: true });
+    loadTabContent(container.querySelector('#admin-content'), container, navigate);
+  };
+
+  container.querySelector('#admin-quick-menu-btn')?.addEventListener('click', (e) => {
+    openOriginMenu({
+      trigger: e.currentTarget,
+      align: 'end',
+      ariaLabel: 'Admin quick actions',
+      headerHtml: `<strong>${escapeHtml(state.user?.name || 'Administrator')}</strong><span>${escapeHtml(state.user?.email || '')}</span>`,
+      items: [
+        { label: 'View Storefront ↗', href: '/', spa: true },
+        { label: 'Store Settings', onSelect: () => switchTab('content') },
+        { type: 'separator' },
+        { label: 'Export Orders CSV', href: '/api/admin/export/orders', download: true },
+        { label: 'Export Products CSV', href: '/api/admin/export/products', download: true },
+        { type: 'separator' },
+        { label: 'Sign Out', danger: true, onSelect: () => doSignOut(null) },
+      ],
+    });
   });
+
+  container.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+  container.querySelector('#admin-logout-btn')?.addEventListener('click', (e) => doSignOut(e.currentTarget));
 
   await loadTabContent(container.querySelector('#admin-content'), container, navigate);
 }
@@ -139,16 +196,22 @@ function renderAdminLogin(container, navigate) {
     const btn = container.querySelector('#admin-login-submit');
     const errBox = container.querySelector('#admin-login-error');
     if (errBox) { errBox.style.display = 'none'; errBox.textContent = ''; }
-    if (btn) { btn.disabled = true; btn.textContent = 'Signing in...'; }
     try {
-      const res = await api.post('/api/auth/login', {
-        email: f.email.value.trim(),
-        password: f.password.value,
-        admin_only: true,
-      });
-      if (!res.user || res.user.role !== 'admin') {
-        throw new Error('This account does not have admin privileges.');
-      }
+      const res = await runButtonProgress(
+        btn,
+        async () => {
+          const out = await api.post('/api/auth/login', {
+            email: f.email.value.trim(),
+            password: f.password.value,
+            admin_only: true,
+          });
+          if (!out.user || out.user.role !== 'admin') {
+            throw new Error('This account does not have admin privileges.');
+          }
+          return out;
+        },
+        { loadingText: 'Signing in...', successText: 'Authenticated', errorText: 'Sign-in Failed', restoreOnSuccess: false }
+      );
       state.user = res.user;
       notify();
       toast(res.user.must_change_password ? 'Please set a new password to continue.' : 'Welcome to BOOND Admin!', 'success');
@@ -156,7 +219,6 @@ function renderAdminLogin(container, navigate) {
     } catch (err) {
       if (errBox) { errBox.textContent = err.message || 'Sign-in failed.'; errBox.style.display = 'block'; }
       toast(err.message || 'Sign-in failed.', 'error');
-      if (btn) { btn.disabled = false; btn.textContent = 'Sign In to Console'; }
     }
   });
 }
@@ -200,11 +262,16 @@ function renderForcePasswordChange(container, navigate) {
       toast('New passwords do not match.', 'error');
       return;
     }
+    const submitBtn = f.querySelector('button[type="submit"]');
     try {
-      const res = await api.post('/api/admin/change-password', {
-        current_password: f.current_password.value,
-        new_password: f.new_password.value,
-      });
+      const res = await runButtonProgress(
+        submitBtn,
+        () => api.post('/api/admin/change-password', {
+          current_password: f.current_password.value,
+          new_password: f.new_password.value,
+        }),
+        { loadingText: 'Updating...', successText: 'Updated', errorText: 'Retry', restoreOnSuccess: false }
+      );
       state.user = res.user;
       notify();
       toast('Password updated! Welcome to BOOND Admin.', 'success');
@@ -216,22 +283,32 @@ function renderForcePasswordChange(container, navigate) {
 }
 
 async function loadTabContent(host, rootContainer, navigate) {
-  host.innerHTML = '<p class="muted">Loading...</p>';
   try {
-    if (activeTab === 'overview') return await renderOverviewTab(host);
-    if (activeTab === 'products') return await renderProductsTab(host);
-    if (activeTab === 'packaging') return await renderPackagingTab(host);
-    if (activeTab === 'suppliers') return await renderSuppliersTab(host);
-    if (activeTab === 'orders') return await renderOrdersTab(host);
-    if (activeTab === 'shipping') return await renderShippingTab(host);
-    if (activeTab === 'returns') return await renderReturnsTab(host);
-    if (activeTab === 'expenses') return await renderExpensesTab(host);
-    if (activeTab === 'customers') return await renderCustomersTab(host);
-    if (activeTab === 'coupons') return await renderCouponsTab(host);
-    if (activeTab === 'reviews') return await renderReviewsTab(host);
-    if (activeTab === 'messages') return await renderMessagesTab(host);
-    if (activeTab === 'reports') return await renderReportsTab(host);
-    if (activeTab === 'content') return await renderContentSettingsTab(host);
+    const runTab = () => {
+      if (activeTab === 'overview') return renderOverviewTab(host);
+      if (activeTab === 'products') return renderProductsTab(host);
+      if (activeTab === 'packaging') return renderPackagingTab(host);
+      if (activeTab === 'suppliers') return renderSuppliersTab(host);
+      if (activeTab === 'orders') return renderOrdersTab(host);
+      if (activeTab === 'shipping') return renderShippingTab(host);
+      if (activeTab === 'returns') return renderReturnsTab(host);
+      if (activeTab === 'expenses') return renderExpensesTab(host);
+      if (activeTab === 'customers') return renderCustomersTab(host);
+      if (activeTab === 'coupons') return renderCouponsTab(host);
+      if (activeTab === 'reviews') return renderReviewsTab(host);
+      if (activeTab === 'messages') return renderMessagesTab(host);
+      if (activeTab === 'reports') return renderReportsTab(host);
+      if (activeTab === 'content') return renderContentSettingsTab(host);
+      return Promise.resolve();
+    };
+    const { showedSkeleton } = await withDelayedSkeleton(
+      host,
+      adminDashboardSkeletonHtml,
+      runTab,
+      { delayMs: 110, minShowMs: 170 }
+    );
+    if (showedSkeleton) triggerHandoffEnter(host);
+    hydrateProgressiveImages(host);
   } catch (err) {
     if (err.status === 401) {
       state.user = null;
@@ -369,12 +446,9 @@ async function renderOrdersTab(host) {
   host.innerHTML = `
     <div class="admin-topbar">
       <h1>Orders Management</h1>
-      <div style="display:flex;gap:0.55rem;flex-wrap:wrap">
+      <div style="display:flex;gap:0.55rem;flex-wrap:wrap;align-items:center">
         <input type="search" id="ord-search" placeholder="Search ID, name, phone..." style="padding:0.5rem 0.85rem;border-radius:999px;border:1.5px solid var(--boond-border-strong);background:#fff" />
-        <select id="ord-status-filter" style="padding:0.5rem 0.85rem;border-radius:999px;border:1.5px solid var(--boond-border-strong);background:#fff">
-          <option value="">All Statuses</option>
-          ${ORDER_STATUSES.map((s) => `<option value="${s}">${s}</option>`).join('')}
-        </select>
+        ${renderOriginDropdownButton({ id: 'ord-status-btn', label: 'Status: All', ariaLabel: 'Filter orders by status' })}
       </div>
     </div>
     <div class="admin-panel" id="orders-table-host"></div>
@@ -384,9 +458,14 @@ async function renderOrdersTab(host) {
     const params = new URLSearchParams();
     if (statusFilter) params.set('status', statusFilter);
     if (searchQ) params.set('search', searchQ);
-    const res = await api.get(`/api/admin/orders?${params.toString()}`);
-    const orders = res.orders || [];
     const target = host.querySelector('#orders-table-host');
+    const { result: res, showedSkeleton } = await withDelayedSkeleton(
+      target,
+      () => tableSkeletonHtml(5),
+      () => api.get(`/api/admin/orders?${params.toString()}`),
+      { delayMs: 90, minShowMs: 160 }
+    );
+    const orders = res.orders || [];
     if (!orders.length) {
       target.innerHTML = '<p class="muted" style="margin:0">No orders found matching your filters.</p>';
       return;
@@ -411,6 +490,7 @@ async function renderOrdersTab(host) {
         </table>
       </div>
     `;
+    if (showedSkeleton) triggerHandoffEnter(target);
     target.querySelectorAll('[data-open-ord]').forEach((b) =>
       b.addEventListener('click', () => {
         const order = orders.find((x) => x.id === Number(b.dataset.openOrd));
@@ -419,7 +499,19 @@ async function renderOrdersTab(host) {
     );
   }
 
-  host.querySelector('#ord-status-filter').addEventListener('change', (e) => { statusFilter = e.target.value; load(); });
+  bindOriginDropdownButton(host.querySelector('#ord-status-btn'), {
+    align: 'end',
+    ariaLabel: 'Filter orders by status',
+    getValue: () => statusFilter,
+    options: [
+      { value: '', label: 'All Statuses', triggerLabel: 'Status: All' },
+      ...ORDER_STATUSES.map((s) => ({ value: s, label: s, triggerLabel: `Status: ${s}` })),
+    ],
+    onChange: (val) => {
+      statusFilter = val;
+      load();
+    },
+  });
   let t = null;
   host.querySelector('#ord-search').addEventListener('input', (e) => {
     clearTimeout(t);
@@ -483,7 +575,7 @@ function openOrderModal(order, onUpdated) {
             <input name="note" value="${escapeHtml(order.tracking_note || '')}" placeholder="e.g. Packed & picked up" />
           </div>
         </div>
-        ${order.payment_method === 'COD' ? `<label style="display:flex;align-items:center;gap:0.45rem;margin-bottom:0.9rem;font-size:0.88rem"><input type="checkbox" name="mark_cod_paid" style="width:auto" /> Mark COD cash collected (when Delivered)</label>` : ''}
+        ${order.payment_method === 'COD' ? `<div style="margin-bottom:0.95rem">${renderToggleSwitch({ id: 'ord-cod-paid', name: 'mark_cod_paid', checked: false, label: 'Mark COD cash collected', description: 'Enable once payment is received on delivery.' })}</div>` : ''}
         <p class="muted" style="font-size:0.78rem;margin:0 0 0.85rem">Note: Cancelling automatically restores stock. Marking Refunded issues a test-mode refund ID for verified online payments.</p>
         <button type="submit" class="btn btn--primary btn--block">Update Order Status</button>
       </form>
@@ -491,20 +583,57 @@ function openOrderModal(order, onUpdated) {
     {
       wide: true,
       onMount: (root) => {
+        bindToggleSwitches(root);
         root.querySelector('#ord-update-form').addEventListener('submit', async (e) => {
           e.preventDefault();
           const f = e.target;
-          try {
-            await api.patch(`/api/admin/orders/${order.id}/status`, {
-              status: f.status.value,
-              courier_name: f.courier_name.value.trim(),
-              tracking_number: f.tracking_number.value.trim(),
-              note: f.note.value.trim(),
-              mark_cod_paid: f.mark_cod_paid?.checked || false,
-            });
-            closeModal();
+          const nextStatus = f.status.value;
+          const payload = {
+            status: nextStatus,
+            courier_name: f.courier_name.value.trim(),
+            tracking_number: f.tracking_number.value.trim(),
+            note: f.note.value.trim(),
+            mark_cod_paid: f.mark_cod_paid?.checked || false,
+          };
+          const executeUpdate = async () => {
+            await api.patch(`/api/admin/orders/${order.id}/status`, payload);
             toast('Order status updated!', 'success');
             onUpdated();
+          };
+
+          const isSensitive =
+            (nextStatus === 'Cancelled' || nextStatus === 'Refunded') && nextStatus !== order.order_status;
+          if (isSensitive) {
+            openHoldConfirmModal({
+              title: nextStatus === 'Refunded' ? `Issue Refund — ${order.order_number}` : `Cancel Order — ${order.order_number}`,
+              description: nextStatus === 'Refunded'
+                ? 'This marks the order Refunded and triggers a test-mode refund ID for verified online payments.'
+                : 'This cancels the order and automatically restores item stock back to inventory.',
+              detailHtml: `<strong>${escapeHtml(order.customer_name)}</strong> · ${formatINR(order.total_inr)} · Status → <strong>${escapeHtml(nextStatus)}</strong>`,
+              confirmLabel: nextStatus === 'Refunded' ? 'Hold to Issue Refund' : 'Hold to Cancel Order',
+              loadingText: nextStatus === 'Refunded' ? 'Refunding...' : 'Cancelling...',
+              successText: nextStatus === 'Refunded' ? 'Refunded' : 'Cancelled',
+              onConfirm: async () => {
+                try {
+                  await executeUpdate();
+                } catch (err) {
+                  toast(err.message, 'error');
+                  throw err;
+                }
+              },
+            });
+            return;
+          }
+
+          const submitBtn = f.querySelector('button[type="submit"]');
+          try {
+            await runButtonProgress(submitBtn, executeUpdate, {
+              loadingText: 'Updating...',
+              successText: 'Updated',
+              errorText: 'Retry',
+              restoreOnSuccess: false,
+            });
+            closeModal();
           } catch (err) {
             toast(err.message, 'error');
           }
@@ -587,8 +716,13 @@ async function renderCouponsTab(host) {
                 <td>${c.expires_at ? formatDate(c.expires_at) : 'No expiry'}</td>
                 <td><span class="badge ${c.is_active ? 'badge--Delivered' : 'badge--Cancelled'}">${c.is_active ? 'Active' : 'Paused'}</span></td>
                 <td>
-                  <div style="display:flex;gap:0.4rem">
-                    <button type="button" class="btn btn--ghost btn--sm" data-toggle-cp="${c.id}" data-active="${c.is_active ? 1 : 0}">${c.is_active ? 'Pause' : 'Enable'}</button>
+                  <div style="display:flex;gap:0.6rem;align-items:center">
+                    ${renderToggleSwitch({
+                      compact: true,
+                      checked: Boolean(c.is_active),
+                      ariaLabel: `Toggle coupon ${c.code}`,
+                      dataAttrs: { 'toggle-cp': c.id },
+                    })}
                     <button type="button" class="btn btn--danger btn--sm" data-del-cp="${c.id}">Delete</button>
                   </div>
                 </td>
@@ -599,6 +733,7 @@ async function renderCouponsTab(host) {
       </div>
     </div>
   `;
+  bindToggleSwitches(host);
   host.querySelector('#btn-add-coupon').addEventListener('click', () => {
     openModal(
       'Create Coupon Code',
@@ -622,17 +757,22 @@ async function renderCouponsTab(host) {
           root.querySelector('#cp-form').addEventListener('submit', async (e) => {
             e.preventDefault();
             const f = e.target;
+            const submitBtn = f.querySelector('button[type="submit"]');
             try {
-              await api.post('/api/admin/coupons', {
-                code: f.code.value.trim().toUpperCase(),
-                type: f.type.value,
-                value: Number(f.value.value),
-                min_order_inr: Number(f.min_order_inr.value || 0),
-                max_discount_inr: Number(f.max_discount_inr.value || 0),
-                usage_limit: Number(f.usage_limit.value || 0),
-                expires_at: f.expires_at.value,
-                description: f.description.value.trim(),
-              });
+              await runButtonProgress(
+                submitBtn,
+                () => api.post('/api/admin/coupons', {
+                  code: f.code.value.trim().toUpperCase(),
+                  type: f.type.value,
+                  value: Number(f.value.value),
+                  min_order_inr: Number(f.min_order_inr.value || 0),
+                  max_discount_inr: Number(f.max_discount_inr.value || 0),
+                  usage_limit: Number(f.usage_limit.value || 0),
+                  expires_at: f.expires_at.value,
+                  description: f.description.value.trim(),
+                }),
+                { loadingText: 'Creating...', successText: 'Created', errorText: 'Retry', restoreOnSuccess: false }
+              );
               closeModal();
               toast('Coupon created!', 'success');
               renderCouponsTab(host);
@@ -644,25 +784,42 @@ async function renderCouponsTab(host) {
       }
     );
   });
-  host.querySelectorAll('[data-toggle-cp]').forEach((b) =>
-    b.addEventListener('click', async () => {
+  host.querySelectorAll('[data-toggle-cp]').forEach((inp) =>
+    inp.addEventListener('change', async () => {
+      const nextActive = inp.checked;
+      inp.disabled = true;
       try {
-        await api.put(`/api/admin/coupons/${b.dataset.toggleCp}`, { is_active: b.dataset.active !== '1' });
+        await api.put(`/api/admin/coupons/${inp.dataset.toggleCp}`, { is_active: nextActive });
+        toast(nextActive ? 'Coupon activated.' : 'Coupon paused.', 'info');
         renderCouponsTab(host);
       } catch (err) {
+        inp.checked = !nextActive;
+        inp.disabled = false;
         toast(err.message, 'error');
       }
     })
   );
   host.querySelectorAll('[data-del-cp]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      if (!confirm('Delete this coupon?')) return;
-      try {
-        await api.del(`/api/admin/coupons/${b.dataset.delCp}`);
-        renderCouponsTab(host);
-      } catch (err) {
-        toast(err.message, 'error');
-      }
+    b.addEventListener('click', () => {
+      const coupon = coupons.find((x) => x.id === Number(b.dataset.delCp));
+      openHoldConfirmModal({
+        title: `Delete Coupon ${coupon?.code || ''}`,
+        description: 'This permanently deletes the coupon code so customers can no longer apply it.',
+        detailHtml: coupon ? `<strong>${escapeHtml(coupon.code)}</strong> · Used ${coupon.used_count} time(s)` : '',
+        confirmLabel: 'Hold to Delete',
+        loadingText: 'Deleting...',
+        successText: 'Deleted',
+        onConfirm: async () => {
+          try {
+            await api.del(`/api/admin/coupons/${b.dataset.delCp}`);
+            toast('Coupon deleted.', 'info');
+            renderCouponsTab(host);
+          } catch (err) {
+            toast(err.message, 'error');
+            throw err;
+          }
+        },
+      });
     })
   );
 }
@@ -687,8 +844,13 @@ async function renderReviewsTab(host) {
                   <td style="max-width:260px">${r.title ? `<strong>${escapeHtml(r.title)}</strong><br/>` : ''}${escapeHtml(r.comment)}</td>
                   <td><span class="badge ${r.is_approved ? 'badge--Delivered' : 'badge--Pending'}">${r.is_approved ? 'Visible' : 'Hidden'}</span></td>
                   <td>
-                    <div style="display:flex;gap:0.35rem">
-                      <button type="button" class="btn btn--ghost btn--sm" data-rev-tog="${r.id}" data-app="${r.is_approved ? 1 : 0}">${r.is_approved ? 'Hide' : 'Show'}</button>
+                    <div style="display:flex;gap:0.55rem;align-items:center">
+                      ${renderToggleSwitch({
+                        compact: true,
+                        checked: Boolean(r.is_approved),
+                        ariaLabel: `Toggle visibility for review by ${r.author_name}`,
+                        dataAttrs: { 'rev-tog': r.id },
+                      })}
                       <button type="button" class="btn btn--danger btn--sm" data-rev-del="${r.id}">Del</button>
                     </div>
                   </td>
@@ -700,25 +862,43 @@ async function renderReviewsTab(host) {
       ` : '<p class="muted" style="margin:0">No customer reviews submitted yet.</p>'}
     </div>
   `;
-  host.querySelectorAll('[data-rev-tog]').forEach((b) =>
-    b.addEventListener('click', async () => {
+  bindToggleSwitches(host);
+  host.querySelectorAll('[data-rev-tog]').forEach((inp) =>
+    inp.addEventListener('change', async () => {
+      const nextApproved = inp.checked;
+      inp.disabled = true;
       try {
-        await api.patch(`/api/admin/reviews/${b.dataset.revTog}`, { is_approved: b.dataset.app !== '1' });
+        await api.patch(`/api/admin/reviews/${inp.dataset.revTog}`, { is_approved: nextApproved });
+        toast(nextApproved ? 'Review visible on storefront.' : 'Review hidden.', 'info');
         renderReviewsTab(host);
       } catch (err) {
+        inp.checked = !nextApproved;
+        inp.disabled = false;
         toast(err.message, 'error');
       }
     })
   );
   host.querySelectorAll('[data-rev-del]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      if (!confirm('Delete this review?')) return;
-      try {
-        await api.del(`/api/admin/reviews/${b.dataset.revDel}`);
-        renderReviewsTab(host);
-      } catch (err) {
-        toast(err.message, 'error');
-      }
+    b.addEventListener('click', () => {
+      const review = reviews.find((x) => x.id === Number(b.dataset.revDel));
+      openHoldConfirmModal({
+        title: 'Delete Customer Review',
+        description: 'This permanently removes the review from your store database.',
+        detailHtml: review ? `<strong>${escapeHtml(review.author_name)}</strong> on ${escapeHtml(review.product_name || 'product')}` : '',
+        confirmLabel: 'Hold to Delete',
+        loadingText: 'Deleting...',
+        successText: 'Deleted',
+        onConfirm: async () => {
+          try {
+            await api.del(`/api/admin/reviews/${b.dataset.revDel}`);
+            toast('Review deleted.', 'info');
+            renderReviewsTab(host);
+          } catch (err) {
+            toast(err.message, 'error');
+            throw err;
+          }
+        },
+      });
     })
   );
 }
@@ -792,13 +972,23 @@ async function renderContentSettingsTab(host) {
           <div class="field"><label>Currency</label><input value="INR (₹)" disabled /></div>
           <div class="field"><label>Flat Shipping Charge (₹)</label><input name="shipping_flat_inr" type="number" min="0" value="${Number(s.shipping_flat_inr ?? 49)}" /></div>
           <div class="field"><label>Free Shipping Above (₹)</label><input name="free_shipping_above_inr" type="number" min="0" value="${Number(s.free_shipping_above_inr ?? 299)}" /></div>
-          <div class="field" style="flex-direction:row;align-items:center;gap:0.5rem">
-            <input type="checkbox" id="st-cod" name="cod_enabled" style="width:auto" ${s.cod_enabled ? 'checked' : ''} />
-            <label for="st-cod" style="margin:0">Enable Cash on Delivery (COD)</label>
+          <div class="field">
+            ${renderToggleSwitch({
+              id: 'st-cod',
+              name: 'cod_enabled',
+              checked: Boolean(s.cod_enabled),
+              label: 'Enable Cash on Delivery (COD)',
+              description: 'Allow buyers to pay cash or UPI on delivery.',
+            })}
           </div>
-          <div class="field" style="flex-direction:row;align-items:center;gap:0.5rem">
-            <input type="checkbox" id="st-onl" name="online_payment_test_enabled" style="width:auto" ${s.online_payment_test_enabled ? 'checked' : ''} />
-            <label for="st-onl" style="margin:0">Enable Online Payment (Test Mode)</label>
+          <div class="field">
+            ${renderToggleSwitch({
+              id: 'st-onl',
+              name: 'online_payment_test_enabled',
+              checked: Boolean(s.online_payment_test_enabled),
+              label: 'Enable Online Payment (Test Mode)',
+              description: 'Simulated HMAC-verified gateway checkout.',
+            })}
           </div>
           <div class="field field--full">
             <label>Official Banner Image (Upload or URL)</label>
@@ -845,6 +1035,8 @@ async function renderContentSettingsTab(host) {
     </form>
   `;
 
+  bindToggleSwitches(host);
+
   host.querySelector('#st-banner-file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -861,6 +1053,7 @@ async function renderContentSettingsTab(host) {
   host.querySelector('#settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
+    const submitBtn = f.querySelector('button[type="submit"]');
     const storyParagraphs = f.story_paragraphs.value.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
     const faqItems = f.faq_raw.value
       .split('\n')
@@ -871,34 +1064,38 @@ async function renderContentSettingsTab(host) {
         return { q: line.slice(0, idx).trim(), a: line.slice(idx + 2).trim() };
       });
     try {
-      const out = await api.put('/api/admin/settings', {
-        store_name: f.store_name.value.trim(),
-        shipping_flat_inr: Number(f.shipping_flat_inr.value || 0),
-        free_shipping_above_inr: Number(f.free_shipping_above_inr.value || 0),
-        cod_enabled: f.cod_enabled.checked,
-        online_payment_test_enabled: f.online_payment_test_enabled.checked,
-        banner_url: f.banner_url.value.trim(),
-        promo_bar_text: f.promo_bar_text.value.trim(),
-        hero_heading: f.hero_heading.value.trim(),
-        hero_subheading: f.hero_subheading.value.trim(),
-        intro_heading: f.intro_heading.value.trim(),
-        intro_text: f.intro_text.value.trim(),
-        showcase_heading: f.showcase_heading.value.trim(),
-        story_heading: f.story_heading.value.trim(),
-        cta_heading: f.cta_heading.value.trim(),
-        story_paragraphs: storyParagraphs,
-        faq_items: faqItems,
-        contact_email: f.contact_email.value.trim(),
-        contact_phone: f.contact_phone.value.trim(),
-        whatsapp_number: f.whatsapp_number.value.trim(),
-        business_address: f.business_address.value.trim(),
-        social_links: {
-          ...(s.social_links || {}),
-          instagram: f.social_ig.value.trim(),
-          whatsapp: f.whatsapp_number.value.trim() ? `https://wa.me/${f.whatsapp_number.value.replace(/\D/g, '')}` : '',
-        },
-        analytics_measurement_id: f.analytics_measurement_id.value.trim(),
-      });
+      const out = await runButtonProgress(
+        submitBtn,
+        () => api.put('/api/admin/settings', {
+          store_name: f.store_name.value.trim(),
+          shipping_flat_inr: Number(f.shipping_flat_inr.value || 0),
+          free_shipping_above_inr: Number(f.free_shipping_above_inr.value || 0),
+          cod_enabled: f.cod_enabled.checked,
+          online_payment_test_enabled: f.online_payment_test_enabled.checked,
+          banner_url: f.banner_url.value.trim(),
+          promo_bar_text: f.promo_bar_text.value.trim(),
+          hero_heading: f.hero_heading.value.trim(),
+          hero_subheading: f.hero_subheading.value.trim(),
+          intro_heading: f.intro_heading.value.trim(),
+          intro_text: f.intro_text.value.trim(),
+          showcase_heading: f.showcase_heading.value.trim(),
+          story_heading: f.story_heading.value.trim(),
+          cta_heading: f.cta_heading.value.trim(),
+          story_paragraphs: storyParagraphs,
+          faq_items: faqItems,
+          contact_email: f.contact_email.value.trim(),
+          contact_phone: f.contact_phone.value.trim(),
+          whatsapp_number: f.whatsapp_number.value.trim(),
+          business_address: f.business_address.value.trim(),
+          social_links: {
+            ...(s.social_links || {}),
+            instagram: f.social_ig.value.trim(),
+            whatsapp: f.whatsapp_number.value.trim() ? `https://wa.me/${f.whatsapp_number.value.replace(/\D/g, '')}` : '',
+          },
+          analytics_measurement_id: f.analytics_measurement_id.value.trim(),
+        }),
+        { loadingText: 'Saving Settings...', successText: 'All Saved', errorText: 'Save Failed' }
+      );
       state.settings = out.settings;
       notify();
       toast('All storefront settings saved!', 'success');

@@ -1,6 +1,14 @@
 import { api } from '../api.js';
 import { state, mergeServerCartOnLogin, notify } from '../store.js';
 import { escapeHtml, formatINR, formatDate, toast, INDIAN_STATES } from '../utils.js';
+import {
+  initPillTabs,
+  updatePillTabs,
+  cardSkeletonHtml,
+  withDelayedSkeleton,
+  triggerHandoffEnter,
+  runButtonProgress,
+} from '../interactions.js';
 
 export function renderTrackPage(container, query = {}) {
   const preOrder = query.order || '';
@@ -41,9 +49,17 @@ export function renderTrackPage(container, query = {}) {
     const orderNum = form.order_number.value.trim().toUpperCase();
     const contact = form.contact.value.trim();
     if (!orderNum) return;
-    out.innerHTML = '<p class="muted">Checking order status...</p>';
+    const submitBtn = form.querySelector('button[type="submit"]');
     try {
-      const res = await api.get(`/api/orders/track/${encodeURIComponent(orderNum)}?contact=${encodeURIComponent(contact)}`);
+      const { result: res, showedSkeleton } = await runButtonProgress(
+        submitBtn,
+        () => withDelayedSkeleton(
+          out,
+          () => cardSkeletonHtml(1),
+          () => api.get(`/api/orders/track/${encodeURIComponent(orderNum)}?contact=${encodeURIComponent(contact)}`)
+        ),
+        { loadingText: 'Checking...', successText: 'Found', errorText: 'Not Found' }
+      );
       const o = res.order;
       out.innerHTML = `
         <div class="card">
@@ -85,6 +101,7 @@ export function renderTrackPage(container, query = {}) {
           </div>
         </div>
       `;
+      if (showedSkeleton) triggerHandoffEnter(out);
     } catch (err) {
       out.innerHTML = `<div class="empty-state-box"><p style="color:var(--status-danger);margin:0">${escapeHtml(err.message)}</p></div>`;
     }
@@ -94,16 +111,21 @@ export function renderTrackPage(container, query = {}) {
   if (preOrder && state.user) lookup();
 }
 
-export async function renderAccountPage(container, navigate) {
+export async function renderAccountPage(container, navigate, query = {}) {
   if (!state.user) {
-    renderAuthForms(container, navigate);
+    renderAuthForms(container, navigate, query.mode === 'register' ? 'register' : 'login');
     return;
   }
 
   let orders = [];
   let addresses = [];
   try {
-    const [oRes, meRes] = await Promise.all([api.get('/api/account/orders'), api.get('/api/auth/me')]);
+    const out = await withDelayedSkeleton(
+      container,
+      () => `<section class="page-hero"><div class="container"><div class="skel" style="height:36px;width:240px"></div></div></section><section class="section section--cream"><div class="container checkout-grid">${cardSkeletonHtml(2)}${cardSkeletonHtml(2)}</div></section>`,
+      () => Promise.all([api.get('/api/account/orders'), api.get('/api/auth/me')])
+    );
+    const [oRes, meRes] = out.result;
     orders = oRes.orders || [];
     addresses = meRes.addresses || [];
   } catch (err) {
@@ -188,8 +210,17 @@ export async function renderAccountPage(container, navigate) {
     </section>
   `;
 
-  container.querySelector('#logout-btn')?.addEventListener('click', async () => {
-    await api.post('/api/auth/logout');
+  container.querySelector('#logout-btn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    try {
+      await runButtonProgress(
+        btn,
+        () => api.post('/api/auth/logout'),
+        { loadingText: 'Signing out...', successText: 'Signed out', errorText: 'Retry', restoreOnSuccess: false }
+      );
+    } catch {
+      // Clear local session regardless
+    }
     state.user = null;
     notify();
     toast('Signed out successfully.', 'info');
@@ -198,11 +229,16 @@ export async function renderAccountPage(container, navigate) {
 
   container.querySelector('#profile-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const btn = e.target.querySelector('button[type="submit"]');
     try {
-      const res = await api.put('/api/account/profile', {
-        name: e.target.name.value.trim(),
-        phone: e.target.phone.value.trim(),
-      });
+      const res = await runButtonProgress(
+        btn,
+        () => api.put('/api/account/profile', {
+          name: e.target.name.value.trim(),
+          phone: e.target.phone.value.trim(),
+        }),
+        { loadingText: 'Saving...', successText: 'Saved', errorText: 'Retry' }
+      );
       state.user = res.user;
       notify();
       toast('Profile updated!', 'success');
@@ -214,15 +250,20 @@ export async function renderAccountPage(container, navigate) {
   container.querySelector('#addr-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
+    const btn = f.querySelector('button[type="submit"]');
     try {
-      await api.post('/api/account/addresses', {
-        full_name: f.full_name.value.trim(),
-        phone: f.phone.value.trim(),
-        address_line: f.address_line.value.trim(),
-        city: f.city.value.trim(),
-        state: f.state.value,
-        pincode: f.pincode.value.trim(),
-      });
+      await runButtonProgress(
+        btn,
+        () => api.post('/api/account/addresses', {
+          full_name: f.full_name.value.trim(),
+          phone: f.phone.value.trim(),
+          address_line: f.address_line.value.trim(),
+          city: f.city.value.trim(),
+          state: f.state.value,
+          pincode: f.pincode.value.trim(),
+        }),
+        { loadingText: 'Saving...', successText: 'Saved', errorText: 'Retry', restoreOnSuccess: false }
+      );
       toast('Address saved!', 'success');
       renderAccountPage(container, navigate);
     } catch (err) {
@@ -232,65 +273,112 @@ export async function renderAccountPage(container, navigate) {
 
   container.querySelectorAll('[data-del-addr]').forEach((b) =>
     b.addEventListener('click', async () => {
-      await api.del(`/api/account/addresses/${b.dataset.delAddr}`);
-      renderAccountPage(container, navigate);
+      b.disabled = true;
+      try {
+        await api.del(`/api/account/addresses/${b.dataset.delAddr}`);
+        renderAccountPage(container, navigate);
+      } catch (err) {
+        toast(err.message, 'error');
+        b.disabled = false;
+      }
     })
   );
 }
 
-function renderAuthForms(container, navigate) {
-  let mode = 'login';
-  function draw() {
-    container.innerHTML = `
-      <section class="section section--cream">
-        <div class="container" style="max-width:460px">
-          <div class="card" style="padding:2rem">
-            <img src="/assets/brand/logo-nav.png" alt="BOOND" style="height:64px;margin:0 auto 1rem" />
-            <h1 style="text-align:center;font-size:1.7rem">${mode === 'login' ? 'Sign In to BOOND' : 'Create Your Account'}</h1>
-            <p class="muted" style="text-align:center;font-size:0.9rem;margin-bottom:1.25rem">
-              ${mode === 'login' ? 'Track your orders, save addresses & sync your bag.' : 'Join BOOND for faster checkout and order history.'}
-            </p>
-            <form id="auth-form">
-              ${mode === 'register' ? `
-                <div class="field"><label>Full Name</label><input name="name" required placeholder="Your full name" /></div>
-                <div class="field"><label>Mobile Number (optional)</label><input name="phone" placeholder="10-digit mobile" /></div>
-              ` : ''}
-              <div class="field"><label>Email</label><input name="email" type="email" required placeholder="you@example.com" /></div>
-              <div class="field"><label>Password</label><input name="password" type="password" required minlength="6" placeholder="••••••••" /></div>
-              <button type="submit" class="btn btn--primary btn--block btn--lg">${mode === 'login' ? 'Sign In' : 'Create Account'}</button>
-            </form>
-            <p style="text-align:center;margin:1rem 0 0;font-size:0.9rem">
-              ${mode === 'login'
-                ? 'New to BOOND? <button type="button" id="toggle-auth" style="background:none;border:none;color:var(--boond-blue);font-weight:700">Create account</button>'
-                : 'Already have an account? <button type="button" id="toggle-auth" style="background:none;border:none;color:var(--boond-blue);font-weight:700">Sign in</button>'}
-            </p>
-            <p style="text-align:center;margin:0.8rem 0 0;font-size:0.8rem">
-              <a href="/admin" data-link style="color:var(--boond-muted);font-weight:600">Store Admin Console →</a>
-            </p>
+function renderAuthForms(container, navigate, initialMode = 'login') {
+  let mode = initialMode;
+
+  container.innerHTML = `
+    <section class="section section--cream">
+      <div class="container" style="max-width:460px">
+        <div class="card" style="padding:2rem">
+          <img src="/assets/brand/logo-nav.png" alt="BOOND" style="height:64px;margin:0 auto 1rem" />
+          <div class="seg-control" id="auth-seg" role="tablist" aria-label="Account mode">
+            <button type="button" role="tab" class="seg-control__tab ${mode === 'login' ? 'is-active' : ''}" data-auth-mode="login" aria-selected="${mode === 'login'}">Sign In</button>
+            <button type="button" role="tab" class="seg-control__tab ${mode === 'register' ? 'is-active' : ''}" data-auth-mode="register" aria-selected="${mode === 'register'}">Create Account</button>
           </div>
+          <h1 id="auth-title" style="text-align:center;font-size:1.7rem"></h1>
+          <p id="auth-sub" class="muted" style="text-align:center;font-size:0.9rem;margin-bottom:1.25rem"></p>
+          <form id="auth-form">
+            <div id="auth-reg-fields">
+              <div class="field"><label>Full Name</label><input name="name" placeholder="Your full name" /></div>
+              <div class="field"><label>Mobile Number (optional)</label><input name="phone" placeholder="10-digit mobile" /></div>
+            </div>
+            <div class="field"><label>Email</label><input name="email" type="email" required autocomplete="email" placeholder="you@example.com" /></div>
+            <div class="field"><label>Password</label><input name="password" type="password" required minlength="6" autocomplete="current-password" placeholder="••••••••" /></div>
+            <button type="submit" id="auth-submit-btn" class="btn btn--primary btn--block btn--lg"></button>
+          </form>
+          <p style="text-align:center;margin:1.1rem 0 0;font-size:0.8rem">
+            <a href="/admin" data-link style="color:var(--boond-muted);font-weight:600">Store Admin Console →</a>
+          </p>
         </div>
-      </section>
-    `;
-    container.querySelector('#toggle-auth').addEventListener('click', () => { mode = mode === 'login' ? 'register' : 'login'; draw(); });
-    container.querySelector('#auth-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const f = e.target;
-      try {
-        const res = mode === 'login'
-          ? await api.post('/api/auth/login', { email: f.email.value.trim(), password: f.password.value })
-          : await api.post('/api/auth/register', { name: f.name.value.trim(), phone: f.phone.value.trim(), email: f.email.value.trim(), password: f.password.value });
-        state.user = res.user;
-        await mergeServerCartOnLogin();
-        toast(`Welcome${mode === 'login' ? ' back' : ''}, ${res.user.name}!`, 'success');
-        if (res.user.role === 'admin' && window.location.pathname === '/admin') {
-          navigate('/admin');
-        } else {
-          renderAccountPage(container, navigate);
-        }
-      } catch (err) {
-        toast(err.message, 'error');
-      }
+      </div>
+    </section>
+  `;
+
+  const seg = container.querySelector('#auth-seg');
+  const titleEl = container.querySelector('#auth-title');
+  const subEl = container.querySelector('#auth-sub');
+  const regFields = container.querySelector('#auth-reg-fields');
+  const nameInput = regFields.querySelector('input[name="name"]');
+  const passInput = container.querySelector('input[name="password"]');
+  const submitBtn = container.querySelector('#auth-submit-btn');
+
+  const syncMode = () => {
+    const isReg = mode === 'register';
+    seg.querySelectorAll('[data-auth-mode]').forEach((t) => {
+      const active = t.dataset.authMode === mode;
+      t.classList.toggle('is-active', active);
+      t.setAttribute('aria-selected', active ? 'true' : 'false');
     });
-  }
-  draw();
+    updatePillTabs(seg, { scrollIntoView: false });
+    titleEl.textContent = isReg ? 'Create Your Account' : 'Sign In to BOOND';
+    subEl.textContent = isReg
+      ? 'Join BOOND for faster checkout and order history.'
+      : 'Track your orders, save addresses & sync your bag.';
+    regFields.hidden = !isReg;
+    if (nameInput) nameInput.required = isReg;
+    if (passInput) passInput.autocomplete = isReg ? 'new-password' : 'current-password';
+    submitBtn.textContent = isReg ? 'Create Account' : 'Sign In';
+  };
+
+  initPillTabs(seg, { itemSelector: '.seg-control__tab', activeClass: 'is-active', keyboardNav: true });
+  syncMode();
+
+  seg.querySelectorAll('[data-auth-mode]').forEach((t) => {
+    t.addEventListener('click', () => {
+      if (mode === t.dataset.authMode) return;
+      mode = t.dataset.authMode;
+      syncMode();
+    });
+  });
+
+  container.querySelector('#auth-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const res = await runButtonProgress(
+        submitBtn,
+        () => mode === 'login'
+          ? api.post('/api/auth/login', { email: f.email.value.trim(), password: f.password.value })
+          : api.post('/api/auth/register', { name: f.name.value.trim(), phone: f.phone.value.trim(), email: f.email.value.trim(), password: f.password.value }),
+        {
+          loadingText: mode === 'login' ? 'Signing in...' : 'Creating...',
+          successText: mode === 'login' ? 'Welcome back' : 'Created',
+          errorText: 'Retry',
+          restoreOnSuccess: false,
+        }
+      );
+      state.user = res.user;
+      await mergeServerCartOnLogin();
+      toast(`Welcome${mode === 'login' ? ' back' : ''}, ${res.user.name}!`, 'success');
+      if (res.user.role === 'admin' && window.location.pathname === '/admin') {
+        navigate('/admin');
+      } else {
+        renderAccountPage(container, navigate);
+      }
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
 }

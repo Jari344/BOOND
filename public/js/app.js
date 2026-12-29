@@ -1,7 +1,17 @@
 import { api } from './api.js';
-import { state, bootstrapStore, subscribe, getCartCount, addToCart } from './store.js';
-import { escapeHtml, formatINR, toast, tryCloseModal } from './utils.js';
+import { state, bootstrapStore, subscribe, notify, getCartCount, addToCart } from './store.js';
+import { escapeHtml, toast, tryCloseModal, prefersReducedMotion } from './utils.js';
 import { initParallaxAndReveals, refreshReveals } from './parallax.js';
+import {
+  initSearchExpand,
+  initPillTabs,
+  updatePillTabs,
+  openOriginMenu,
+  closeAllOriginMenus,
+  runButtonProgress,
+  flashButtonSuccess,
+  hydrateProgressiveImages,
+} from './interactions.js';
 import { renderHomePage } from './pages/home.js';
 import { renderShopPage } from './pages/shop.js';
 import { renderCollectionsPage } from './pages/collections.js';
@@ -13,6 +23,8 @@ import { renderAccountPage, renderTrackPage } from './pages/account.js';
 import { renderAdminPage } from './admin/admin.js';
 
 const appEl = document.getElementById('app');
+let searchController = null;
+let navLinksEl = null;
 
 function parseQuery(searchStr) {
   const obj = {};
@@ -31,6 +43,15 @@ function updateChromeFromState() {
       promoBar.hidden = false;
     } else {
       promoBar.hidden = true;
+    }
+  }
+  // Account menu trigger label
+  const accLabel = document.getElementById('account-nav-label');
+  if (accLabel) {
+    if (state.user?.name) {
+      accLabel.textContent = String(state.user.name).trim().split(/\s+/)[0].slice(0, 12);
+    } else {
+      accLabel.textContent = 'Account';
     }
   }
   // Cart badge
@@ -61,6 +82,7 @@ function updateChromeFromState() {
     ].filter(Boolean).join('');
   }
   renderCartDrawer();
+  searchController?.refresh?.();
 }
 
 function updateActiveNav(pathname) {
@@ -68,10 +90,14 @@ function updateActiveNav(pathname) {
     const href = a.getAttribute('href');
     const active = href === '/' ? pathname === '/' : pathname.startsWith(href);
     a.classList.toggle('is-active', active);
+    if (active) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
   });
+  if (navLinksEl) updatePillTabs(navLinksEl, { scrollIntoView: false });
 }
 
 async function renderRoute() {
+  closeAllOriginMenus({ restoreFocus: false });
   const pathname = window.location.pathname;
   const query = parseQuery(window.location.search);
 
@@ -82,6 +108,7 @@ async function renderRoute() {
   if (pathname.startsWith('/admin')) {
     document.title = 'Admin Dashboard | BOOND';
     await renderAdminPage(appEl, navigate);
+    hydrateProgressiveImages(appEl);
     return;
   }
 
@@ -121,7 +148,7 @@ async function renderRoute() {
     renderTrackPage(appEl, query);
   } else if (pathname === '/account') {
     document.title = 'My Account | BOOND';
-    await renderAccountPage(appEl, navigate);
+    await renderAccountPage(appEl, navigate, query);
   } else {
     appEl.innerHTML = `
       <section class="section">
@@ -136,6 +163,7 @@ async function renderRoute() {
     `;
   }
 
+  hydrateProgressiveImages(appEl);
   refreshReveals();
 }
 
@@ -148,24 +176,140 @@ export function navigate(to) {
   renderRoute();
 }
 
+function createDrawerController(drawerEl) {
+  if (!drawerEl) return { open: () => {}, close: () => {}, isOpen: () => false };
+  let hideTimer = null;
+  let lastTrigger = null;
+
+  const open = (triggerEl = document.activeElement) => {
+    closeAllOriginMenus({ restoreFocus: false });
+    searchController?.close?.({ restoreFocus: false });
+    window.clearTimeout(hideTimer);
+    lastTrigger = triggerEl;
+    drawerEl.hidden = false;
+    window.requestAnimationFrame(() => {
+      drawerEl.classList.add('is-open');
+      const closeBtn = drawerEl.querySelector('.icon-btn');
+      if (closeBtn) {
+        try { closeBtn.focus({ preventScroll: true }); } catch { closeBtn.focus(); }
+      }
+    });
+  };
+
+  const close = ({ restoreFocus = false } = {}) => {
+    if (drawerEl.hidden && !drawerEl.classList.contains('is-open')) return;
+    drawerEl.classList.remove('is-open');
+    window.clearTimeout(hideTimer);
+    const delay = prefersReducedMotion() ? 160 : 420;
+    hideTimer = window.setTimeout(() => {
+      if (!drawerEl.classList.contains('is-open')) drawerEl.hidden = true;
+    }, delay);
+    if (restoreFocus && lastTrigger?.isConnected) {
+      try { lastTrigger.focus({ preventScroll: true }); } catch { lastTrigger.focus(); }
+    }
+  };
+
+  return { open, close, isOpen: () => drawerEl.classList.contains('is-open') };
+}
+
 function bindGlobalEvents() {
+  const mobileDrawer = createDrawerController(document.getElementById('mobile-drawer'));
+  const cartDrawer = createDrawerController(document.getElementById('cart-drawer'));
+
+  // 1. Expandable Inline Header Search
+  searchController = initSearchExpand({
+    getProducts: () => state.products,
+    onNavigate: navigate,
+  });
+
+  // 3. Sliding Pill Glide on Primary Header Navigation
+  navLinksEl = document.querySelector('.nav-links');
+  if (navLinksEl) {
+    initPillTabs(navLinksEl, { itemSelector: '.nav-link', activeClass: 'is-active' });
+  }
+
+  // 5. Origin-Aware Account Dropdown Menu
+  const accountBtn = document.getElementById('account-nav-btn');
+  accountBtn?.addEventListener('click', () => {
+    searchController?.close?.({ restoreFocus: false });
+    if (state.user) {
+      const items = [
+        { label: 'My Account & Orders', href: '/account', spa: true },
+        { label: 'Track Order', href: '/track', spa: true },
+      ];
+      if (state.user.role === 'admin') {
+        items.push({ label: 'Admin Console', href: '/admin', spa: true, badge: 'Admin' });
+      }
+      items.push({ type: 'separator' });
+      items.push({
+        label: 'Sign Out',
+        danger: true,
+        onSelect: async () => {
+          try {
+            await api.post('/api/auth/logout');
+          } catch {
+            // Clear local session regardless
+          }
+          state.user = null;
+          notify();
+          toast('Signed out successfully.', 'info');
+          navigate('/');
+        },
+      });
+      openOriginMenu({
+        trigger: accountBtn,
+        align: 'end',
+        ariaLabel: 'Account menu',
+        headerHtml: `<strong>${escapeHtml(state.user.name || 'Customer')}</strong><span>${escapeHtml(state.user.email || '')}</span>`,
+        items,
+      });
+    } else {
+      openOriginMenu({
+        trigger: accountBtn,
+        align: 'end',
+        ariaLabel: 'Account menu',
+        items: [
+          { label: 'Sign In', href: '/account?mode=login', spa: true },
+          { label: 'Create Account', href: '/account?mode=register', spa: true },
+          { type: 'separator' },
+          { label: 'Track an Order', href: '/track', spa: true },
+          { label: 'Admin Console', href: '/admin', spa: true },
+        ],
+      });
+    }
+  });
+
   // SPA link delegation
   document.addEventListener('click', (e) => {
     const link = e.target.closest('a[data-link]');
     if (link && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
       e.preventDefault();
-      closeMobileMenu();
-      if (link.hasAttribute('data-close-cart')) closeCartDrawer();
-      closeSearch();
+      mobileDrawer.close({ restoreFocus: false });
+      if (link.hasAttribute('data-close-cart')) cartDrawer.close({ restoreFocus: false });
+      searchController?.close?.({ restoreFocus: false });
+      closeAllOriginMenus({ restoreFocus: false });
       navigate(link.getAttribute('href'));
       return;
     }
 
+    // 6. Button-to-Progress Add to Cart (strict real state — no fake delays)
     const addBtn = e.target.closest('[data-add-to-cart]');
-    if (addBtn) {
+    if (addBtn && !addBtn.disabled) {
       const pid = Number(addBtn.dataset.addToCart);
       const product = state.products.find((p) => p.id === pid);
-      if (product) addToCart(product, { quantity: 1, openDrawer: true });
+      if (!product) return;
+      const result = addToCart(product, { quantity: 1, openDrawer: true });
+      if (!result.added) return;
+      if (result.promise) {
+        runButtonProgress(addBtn, () => result.promise, {
+          loadingText: 'Adding...',
+          successText: 'Added',
+          errorText: 'Retry',
+          holdSuccessMs: 900,
+        }).catch(() => {});
+      } else {
+        flashButtonSuccess(addBtn, 'Added', 900);
+      }
     }
   });
 
@@ -178,86 +322,59 @@ function bindGlobalEvents() {
   });
 
   // Mobile drawer
-  const mobileDrawer = document.getElementById('mobile-drawer');
-  const openMobileMenu = () => { mobileDrawer.hidden = false; };
-  const closeMobileMenu = () => { mobileDrawer.hidden = true; };
-  document.getElementById('mobile-menu-open')?.addEventListener('click', openMobileMenu);
-  document.getElementById('mobile-menu-close')?.addEventListener('click', closeMobileMenu);
-  mobileDrawer?.addEventListener('click', (e) => { if (e.target === mobileDrawer) closeMobileMenu(); });
+  const mobileDrawerEl = document.getElementById('mobile-drawer');
+  document.getElementById('mobile-menu-open')?.addEventListener('click', (e) => mobileDrawer.open(e.currentTarget));
+  document.getElementById('mobile-menu-close')?.addEventListener('click', () => mobileDrawer.close({ restoreFocus: true }));
+  mobileDrawerEl?.addEventListener('click', (e) => { if (e.target === mobileDrawerEl) mobileDrawer.close({ restoreFocus: true }); });
 
   // Cart drawer
-  const cartDrawer = document.getElementById('cart-drawer');
-  const openCartDrawer = () => { renderCartDrawer(); cartDrawer.hidden = false; };
-  const closeCartDrawer = () => { cartDrawer.hidden = true; };
-  document.getElementById('cart-open')?.addEventListener('click', openCartDrawer);
-  document.getElementById('cart-close')?.addEventListener('click', closeCartDrawer);
-  cartDrawer?.addEventListener('click', (e) => { if (e.target === cartDrawer) closeCartDrawer(); });
-  window.addEventListener('boond:open-cart', openCartDrawer);
+  const cartDrawerEl = document.getElementById('cart-drawer');
+  const openCart = (trigger) => { renderCartDrawer(); cartDrawer.open(trigger); };
+  document.getElementById('cart-open')?.addEventListener('click', (e) => openCart(e.currentTarget));
+  document.getElementById('cart-close')?.addEventListener('click', () => cartDrawer.close({ restoreFocus: true }));
+  cartDrawerEl?.addEventListener('click', (e) => { if (e.target === cartDrawerEl) cartDrawer.close({ restoreFocus: true }); });
+  window.addEventListener('boond:open-cart', () => openCart(document.getElementById('cart-open')));
 
-  // Search overlay
-  const searchOverlay = document.getElementById('search-overlay');
-  const searchInput = document.getElementById('search-input');
-  const searchResults = document.getElementById('search-results');
-  const closeSearch = () => { searchOverlay.hidden = true; };
-  const renderSearchHits = (q) => {
-    const term = q.trim().toLowerCase();
-    const hits = term
-      ? state.products.filter((p) =>
-          p.name.toLowerCase().includes(term) ||
-          p.shape_style.toLowerCase().includes(term) ||
-          p.short_description.toLowerCase().includes(term)
-        )
-      : state.products;
-    if (!hits.length) {
-      searchResults.innerHTML = '<p class="muted" style="padding:1rem;text-align:center;margin:0">No matching editions found.</p>';
-      return;
-    }
-    searchResults.innerHTML = hits.map((p) => `
-      <a href="/products/${encodeURIComponent(p.slug)}" data-link class="search-hit">
-        <img src="${escapeHtml(p.image_url)}" alt="${escapeHtml(p.name)}" />
-        <div style="flex:1">
-          <strong style="color:var(--boond-navy);display:block">${escapeHtml(p.name)}</strong>
-          <span class="muted" style="font-size:0.84rem">${escapeHtml(p.shape_style)}</span>
-        </div>
-        <strong>${formatINR(p.price_inr)}</strong>
-      </a>
-    `).join('');
-  };
-  document.getElementById('search-open')?.addEventListener('click', () => {
-    searchOverlay.hidden = false;
-    renderSearchHits(searchInput.value);
-    setTimeout(() => searchInput.focus(), 50);
-  });
-  document.getElementById('search-close')?.addEventListener('click', closeSearch);
-  searchOverlay?.addEventListener('click', (e) => { if (e.target === searchOverlay) closeSearch(); });
-  searchInput?.addEventListener('input', (e) => renderSearchHits(e.target.value));
-
-  // Newsletter form
+  // Newsletter form with Button-to-Progress
   document.getElementById('newsletter-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
     const msg = document.getElementById('newsletter-msg');
+    const btn = f.querySelector('button[type="submit"]');
     try {
-      const res = await api.post('/api/newsletter', { email: f.email.value.trim() });
-      f.reset();
-      if (msg) msg.textContent = res.message;
-      toast('Subscribed to BOOND updates!', 'success');
+      await runButtonProgress(
+        btn,
+        async () => {
+          const res = await api.post('/api/newsletter', { email: f.email.value.trim() });
+          f.reset();
+          if (msg) msg.textContent = res.message;
+          toast('Subscribed to BOOND updates!', 'success');
+        },
+        { loadingText: 'Joining...', successText: 'Joined', errorText: 'Retry' }
+      );
     } catch (err) {
       toast(err.message, 'error');
     }
   });
 
-  // Escape closes overlays (respects unsaved-changes check on modals)
+  // Escape closes top-most overlay in clean priority order
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      const modalRoot = document.getElementById('modal-root');
-      if (modalRoot && !modalRoot.hidden) {
-        tryCloseModal();
-        return;
-      }
-      closeMobileMenu();
-      closeCartDrawer();
-      closeSearch();
+    if (e.key !== 'Escape') return;
+    if (searchController?.isOpen?.()) {
+      searchController.close({ restoreFocus: true });
+      return;
+    }
+    const modalRoot = document.getElementById('modal-root');
+    if (modalRoot && !modalRoot.hidden) {
+      tryCloseModal();
+      return;
+    }
+    if (cartDrawer.isOpen()) {
+      cartDrawer.close({ restoreFocus: true });
+      return;
+    }
+    if (mobileDrawer.isOpen()) {
+      mobileDrawer.close({ restoreFocus: true });
     }
   });
 }

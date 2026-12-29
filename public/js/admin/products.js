@@ -1,6 +1,16 @@
 import { api } from '../api.js';
 import { refreshStorefront } from '../store.js';
 import { escapeHtml, formatINR, formatDate, toast, openModal, closeModal, tryCloseModal } from '../utils.js';
+import {
+  initPillTabs,
+  updatePillTabs,
+  renderToggleSwitch,
+  bindToggleSwitches,
+  openOriginMenu,
+  runButtonProgress,
+  openHoldConfirmModal,
+  hydrateProgressiveImages,
+} from '../interactions.js';
 
 function slugifyLocal(text) {
   return String(text || '')
@@ -98,7 +108,9 @@ export async function renderProductsTab(host) {
                 <tr>
                   <td>
                     <div style="display:flex;align-items:center;gap:0.75rem">
-                      <img src="${escapeHtml(p.image_url)}" alt="${escapeHtml(p.name)}" class="data-table__thumb" />
+                      <div class="img-shell" style="width:46px;height:46px;border-radius:10px;flex-shrink:0">
+                        <img src="${escapeHtml(p.image_url)}" alt="${escapeHtml(p.name)}" class="data-table__thumb" />
+                      </div>
                       <div>
                         <strong>${escapeHtml(p.name)}</strong>
                         ${p.tagline ? `<div style="font-size:0.76rem;color:var(--boond-blue);font-weight:600">${escapeHtml(p.tagline)}</div>` : ''}
@@ -121,12 +133,10 @@ export async function renderProductsTab(host) {
                     ${statusBadge}
                   </td>
                   <td>
-                    <div style="display:flex;gap:0.35rem;flex-wrap:wrap">
+                    <div style="display:flex;gap:0.35rem;flex-wrap:wrap;align-items:center">
                       <button type="button" class="btn btn--ghost btn--sm" data-edit-prod="${p.id}">Edit</button>
                       <button type="button" class="btn btn--ghost btn--sm" data-stock-prod="${p.id}">Stock</button>
-                      ${p.is_archived
-                        ? `<button type="button" class="btn btn--blue btn--sm" data-restore-prod="${p.id}">Restore</button>`
-                        : `<button type="button" class="btn btn--danger btn--sm" data-del-prod="${p.id}">${p.order_count > 0 ? 'Archive' : 'Delete'}</button>`}
+                      <button type="button" class="btn btn--ghost btn--sm" data-more-prod="${p.id}" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for ${escapeHtml(p.name)}">More ▾</button>
                     </div>
                   </td>
                 </tr>
@@ -137,44 +147,83 @@ export async function renderProductsTab(host) {
       </div>
     `;
 
+    hydrateProgressiveImages(wrap);
+
+    const openProductDeleteHold = (prod) => {
+      const hasOrders = Number(prod.order_count || 0) > 0;
+      openHoldConfirmModal({
+        title: hasOrders ? `Archive "${prod.name}"` : `Delete "${prod.name}"`,
+        description: hasOrders
+          ? `This edition is linked to ${prod.order_count} existing order item(s). To protect order history, holding below safely archives and hides it from the public store.`
+          : `This permanently deletes "${prod.name}" from your catalog and database. This action cannot be undone.`,
+        detailHtml: `<strong>${escapeHtml(prod.name)}</strong> · SKU <code>${escapeHtml(prod.sku)}</code> · Stock: ${prod.stock}`,
+        confirmLabel: hasOrders ? 'Hold to Archive' : 'Hold to Delete',
+        holdingLabel: hasOrders ? 'Archiving...' : 'Deleting...',
+        loadingText: hasOrders ? 'Archiving...' : 'Deleting...',
+        successText: hasOrders ? 'Archived' : 'Deleted',
+        durationMs: 1500,
+        onConfirm: async () => {
+          try {
+            const url = `/api/admin/products/${prod.id}${hasOrders ? '?mode=archive' : ''}`;
+            const res = await api.del(url);
+            await refreshStorefront();
+            toast(res.message || (res.archived ? 'Product archived safely.' : 'Product deleted.'), 'success');
+            renderProductsTab(host);
+          } catch (err) {
+            toast(err.message, 'error');
+            throw err;
+          }
+        },
+      });
+    };
+
     wrap.querySelectorAll('[data-edit-prod]').forEach((b) =>
       b.addEventListener('click', () => handleOpenEdit(Number(b.dataset.editProd), categories, () => renderProductsTab(host)))
     );
     wrap.querySelectorAll('[data-stock-prod]').forEach((b) =>
       b.addEventListener('click', () => openStockModal(Number(b.dataset.stockProd), () => renderProductsTab(host)))
     );
-    wrap.querySelectorAll('[data-restore-prod]').forEach((b) =>
-      b.addEventListener('click', async () => {
-        try {
-          await api.post(`/api/admin/products/${b.dataset.restoreProd}/restore`, {});
-          await refreshStorefront();
-          toast('Product restored to active catalog!', 'success');
-          renderProductsTab(host);
-        } catch (err) {
-          toast(err.message, 'error');
-        }
-      })
-    );
-    wrap.querySelectorAll('[data-del-prod]').forEach((b) =>
-      b.addEventListener('click', async () => {
-        const prod = allProducts.find((x) => x.id === Number(b.dataset.delProd));
+    wrap.querySelectorAll('[data-more-prod]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const prod = allProducts.find((x) => x.id === Number(b.dataset.moreProd));
         if (!prod) return;
         const hasOrders = Number(prod.order_count || 0) > 0;
-        const promptMsg = hasOrders
-          ? `"${prod.name}" is linked to ${prod.order_count} existing order item(s).\n\nTo protect your order history, it will be safely ARCHIVED (hidden from the public store). Continue?`
-          : `Delete "${prod.name}"?\n\nClick OK to permanently delete it (or cancel to keep it).`;
-        if (!confirm(promptMsg)) return;
-        b.disabled = true;
-        try {
-          const url = `/api/admin/products/${prod.id}${hasOrders ? '?mode=archive' : ''}`;
-          const res = await api.del(url);
-          await refreshStorefront();
-          toast(res.message || (res.archived ? 'Product archived safely.' : 'Product deleted.'), 'success');
-          renderProductsTab(host);
-        } catch (err) {
-          toast(err.message, 'error');
-          b.disabled = false;
+        const items = [
+          { label: 'Edit Details', onSelect: () => handleOpenEdit(prod.id, categories, () => renderProductsTab(host)) },
+          { label: 'Manage Stock', onSelect: () => openStockModal(prod.id, () => renderProductsTab(host)) },
+        ];
+        if (prod.is_active && !prod.is_archived) {
+          items.push({ label: 'View Live Page ↗', href: `/products/${encodeURIComponent(prod.slug)}`, external: true });
         }
+        items.push({ type: 'separator' });
+        if (prod.is_archived) {
+          items.push({
+            label: 'Restore to Active Catalog',
+            onSelect: async () => {
+              try {
+                await api.post(`/api/admin/products/${prod.id}/restore`, {});
+                await refreshStorefront();
+                toast('Product restored to active catalog!', 'success');
+                renderProductsTab(host);
+              } catch (err) {
+                toast(err.message, 'error');
+              }
+            },
+          });
+        } else {
+          items.push({
+            label: hasOrders ? 'Archive Product...' : 'Delete Permanently...',
+            danger: true,
+            onSelect: () => openProductDeleteHold(prod),
+          });
+        }
+        openOriginMenu({
+          trigger: b,
+          align: 'end',
+          ariaLabel: `Actions for ${prod.name}`,
+          headerHtml: `<strong>${escapeHtml(prod.name)}</strong><span>${escapeHtml(prod.sku)}</span>`,
+          items,
+        });
       })
     );
   }
@@ -194,7 +243,7 @@ export async function renderProductsTab(host) {
 
     <div class="admin-panel">
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0.75rem;margin-bottom:0.85rem">
-        <div class="pm-status-chips" style="margin:0">
+        <div class="pm-status-chips" id="pm-status-chips" role="tablist" aria-label="Product status filter" style="margin:0">
           ${[
             ['all', `All (${counts.all})`],
             ['active', `Active (${counts.active})`],
@@ -203,7 +252,7 @@ export async function renderProductsTab(host) {
             ['out', `Out of Stock (${counts.out})`],
             ['archived', `Archived (${counts.archived})`],
           ].map(([key, label]) => `
-            <button type="button" class="pm-tab ${currentFilter === key ? 'is-active' : ''}" data-pm-filter="${key}">${label}</button>
+            <button type="button" role="tab" aria-selected="${currentFilter === key}" class="pm-tab ${currentFilter === key ? 'is-active' : ''}" data-pm-filter="${key}">${label}</button>
           `).join('')}
         </div>
         <input type="search" id="pm-search" placeholder="Search name, SKU, shape..." value="${escapeHtml(currentSearch)}" style="padding:0.48rem 0.9rem;border:1.5px solid var(--boond-border-strong);border-radius:999px;min-width:210px" />
@@ -212,12 +261,20 @@ export async function renderProductsTab(host) {
     </div>
   `;
 
+  const statusChipsEl = host.querySelector('#pm-status-chips');
+  initPillTabs(statusChipsEl, { itemSelector: '.pm-tab', activeClass: 'is-active', keyboardNav: true });
+
   host.querySelector('#btn-add-product').addEventListener('click', () => openProductModal(null, categories, () => renderProductsTab(host)));
   host.querySelector('#btn-manage-cats').addEventListener('click', () => openCategoriesModal(categories, () => renderProductsTab(host)));
   host.querySelectorAll('[data-pm-filter]').forEach((btn) =>
     btn.addEventListener('click', () => {
       currentFilter = btn.dataset.pmFilter;
-      host.querySelectorAll('[data-pm-filter]').forEach((b) => b.classList.toggle('is-active', b === btn));
+      host.querySelectorAll('[data-pm-filter]').forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      updatePillTabs(statusChipsEl);
       paintTable();
     })
   );
@@ -273,13 +330,13 @@ function openProductModal(product, categories, onSaved) {
     isEdit ? `Edit Product — ${product.name}` : 'Add New Product',
     `
       <form id="prod-modal-form" novalidate>
-        <div class="pm-tabs" role="tablist">
-          <button type="button" class="pm-tab is-active" data-pm-tab="basic">Basic Info</button>
-          <button type="button" class="pm-tab" data-pm-tab="pricing">Pricing &amp; Status</button>
-          <button type="button" class="pm-tab" data-pm-tab="images">Images (${gallery.length})</button>
-          <button type="button" class="pm-tab" data-pm-tab="inventory">Inventory</button>
-          <button type="button" class="pm-tab" data-pm-tab="details">Specs &amp; Packaging</button>
-          <button type="button" class="pm-tab" data-pm-tab="seo">SEO</button>
+        <div class="pm-tabs" role="tablist" aria-label="Product editor sections">
+          <button type="button" role="tab" aria-selected="true" class="pm-tab is-active" data-pm-tab="basic">Basic Info</button>
+          <button type="button" role="tab" aria-selected="false" class="pm-tab" data-pm-tab="pricing">Pricing &amp; Status</button>
+          <button type="button" role="tab" aria-selected="false" class="pm-tab" data-pm-tab="images">Images (${gallery.length})</button>
+          <button type="button" role="tab" aria-selected="false" class="pm-tab" data-pm-tab="inventory">Inventory</button>
+          <button type="button" role="tab" aria-selected="false" class="pm-tab" data-pm-tab="details">Specs &amp; Packaging</button>
+          <button type="button" role="tab" aria-selected="false" class="pm-tab" data-pm-tab="seo">SEO</button>
         </div>
 
         <div id="pm-form-alert" style="display:none;margin-bottom:0.9rem;padding:0.7rem 0.9rem;border-radius:8px;background:var(--status-danger-bg);color:var(--status-danger);font-size:0.86rem;font-weight:600"></div>
@@ -369,9 +426,14 @@ function openProductModal(product, categories, onSaved) {
                 <input id="pm-accent" name="accent_color" value="${escapeHtml(product?.accent_color || '#168BD2')}" />
               </div>
             </div>
-            <div class="field field--full" style="flex-direction:row;align-items:center;gap:0.6rem;padding-top:0.35rem">
-              <input type="checkbox" id="pm-feat" name="is_featured" style="width:auto" ${product?.is_featured ? 'checked' : ''} />
-              <label for="pm-feat" style="margin:0">Featured Product (highlight on homepage &amp; featured sort)</label>
+            <div class="field field--full" style="padding-top:0.35rem">
+              ${renderToggleSwitch({
+                id: 'pm-feat',
+                name: 'is_featured',
+                checked: Boolean(product?.is_featured),
+                label: 'Featured Product',
+                description: 'Highlight on homepage & featured sort order.',
+              })}
             </div>
           </div>
           <p class="muted" style="font-size:0.8rem;margin:0">Tip: Editing Original Price updates Discount % automatically. Editing Discount % updates Original Price automatically.</p>
@@ -513,12 +575,20 @@ function openProductModal(product, categories, onSaved) {
         const form = root.querySelector('#prod-modal-form');
         const alertBox = root.querySelector('#pm-form-alert');
         const saveBtn = root.querySelector('#pm-save-btn');
-        const saveText = root.querySelector('#pm-save-text');
+        const pmTabsEl = root.querySelector('.pm-tabs');
+
+        bindToggleSwitches(root);
+        initPillTabs(pmTabsEl, { itemSelector: '.pm-tab', activeClass: 'is-active', keyboardNav: true });
 
         const switchPane = (name) => {
           activePane = name;
-          root.querySelectorAll('[data-pm-tab]').forEach((t) => t.classList.toggle('is-active', t.dataset.pmTab === name));
+          root.querySelectorAll('[data-pm-tab]').forEach((t) => {
+            const active = t.dataset.pmTab === name;
+            t.classList.toggle('is-active', active);
+            t.setAttribute('aria-selected', active ? 'true' : 'false');
+          });
           root.querySelectorAll('[data-pm-pane]').forEach((p) => p.classList.toggle('is-active', p.dataset.pmPane === name));
+          updatePillTabs(pmTabsEl);
         };
         root.querySelectorAll('[data-pm-tab]').forEach((btn) =>
           btn.addEventListener('click', () => switchPane(btn.dataset.pmTab))
@@ -594,7 +664,10 @@ function openProductModal(product, categories, onSaved) {
         // Gallery manager renderer
         const updateImagesTabLabel = () => {
           const tab = root.querySelector('[data-pm-tab="images"]');
-          if (tab) tab.textContent = `Images (${gallery.length})`;
+          if (tab) {
+            tab.textContent = `Images (${gallery.length})`;
+            updatePillTabs(pmTabsEl, { scrollIntoView: false });
+          }
         };
         const renderGallery = () => {
           updateImagesTabLabel();
@@ -858,12 +931,21 @@ function openProductModal(product, categories, onSaved) {
           };
 
           saving = true;
-          saveBtn.disabled = true;
-          saveText.innerHTML = `<span class="pm-spinner"></span> Saving...`;
           try {
-            if (isEdit) await api.put(`/api/admin/products/${product.id}`, payload);
-            else await api.post('/api/admin/products', payload);
-            await refreshStorefront();
+            await runButtonProgress(
+              saveBtn,
+              async () => {
+                if (isEdit) await api.put(`/api/admin/products/${product.id}`, payload);
+                else await api.post('/api/admin/products', payload);
+                await refreshStorefront();
+              },
+              {
+                loadingText: 'Saving...',
+                successText: isEdit ? 'Saved' : 'Created',
+                errorText: 'Save Failed',
+                restoreOnSuccess: false,
+              }
+            );
             dirty = false;
             closeModal();
             toast(isEdit ? 'Product updated and saved to database!' : 'New product created!', 'success');
@@ -876,10 +958,6 @@ function openProductModal(product, categories, onSaved) {
             toast(err.message || 'Save failed.', 'error');
           } finally {
             saving = false;
-            if (saveBtn.isConnected) {
-              saveBtn.disabled = false;
-              saveText.textContent = isEdit ? 'Save Changes' : 'Create Product';
-            }
           }
         });
       },
@@ -997,18 +1075,23 @@ async function openStockModal(productId, onUpdated) {
       else if (mode === 'adjust') payload.delta = Number(f.value.value);
       else if (mode === 'set') payload.stock = Number(f.value.value);
 
-      btn.disabled = true;
       try {
-        const res = await api.post(`/api/admin/products/${product.id}/stock`, payload);
+        const res = await runButtonProgress(
+          btn,
+          async () => {
+            const out = await api.post(`/api/admin/products/${product.id}/stock`, payload);
+            await refreshStorefront();
+            return out;
+          },
+          { loadingText: 'Updating...', successText: 'Updated', errorText: 'Retry', restoreOnSuccess: false }
+        );
         product = res.product;
         movements = res.movements || [];
-        await refreshStorefront();
         toast('Stock updated & logged!', 'success');
         onUpdated();
         draw(root);
       } catch (err) {
         toast(err.message, 'error');
-        btn.disabled = false;
       }
     });
   }
@@ -1038,9 +1121,16 @@ function openCategoriesModal(categories, onChange) {
       onMount: (root) => {
         root.querySelector('#cat-add-form').addEventListener('submit', async (e) => {
           e.preventDefault();
+          const btn = e.target.querySelector('button[type="submit"]');
           try {
-            await api.post('/api/admin/categories', { name: e.target.name.value.trim() });
-            await refreshStorefront();
+            await runButtonProgress(
+              btn,
+              async () => {
+                await api.post('/api/admin/categories', { name: e.target.name.value.trim() });
+                await refreshStorefront();
+              },
+              { loadingText: 'Adding...', successText: 'Added', errorText: 'Retry', restoreOnSuccess: false }
+            );
             closeModal();
             toast('Category added!', 'success');
             onChange();
@@ -1049,16 +1139,26 @@ function openCategoriesModal(categories, onChange) {
           }
         });
         root.querySelectorAll('[data-del-cat]').forEach((b) =>
-          b.addEventListener('click', async () => {
-            try {
-              await api.del(`/api/admin/categories/${b.dataset.delCat}`);
-              await refreshStorefront();
-              closeModal();
-              toast('Category deleted.', 'info');
-              onChange();
-            } catch (err) {
-              toast(err.message, 'error');
-            }
+          b.addEventListener('click', () => {
+            const cat = categories.find((c) => c.id === Number(b.dataset.delCat));
+            openHoldConfirmModal({
+              title: `Delete Category "${cat?.name || ''}"`,
+              description: 'Products inside this category will become uncategorized. This action cannot be undone.',
+              confirmLabel: 'Hold to Delete',
+              loadingText: 'Deleting...',
+              successText: 'Deleted',
+              onConfirm: async () => {
+                try {
+                  await api.del(`/api/admin/categories/${b.dataset.delCat}`);
+                  await refreshStorefront();
+                  toast('Category deleted.', 'info');
+                  onChange();
+                } catch (err) {
+                  toast(err.message, 'error');
+                  throw err;
+                }
+              },
+            });
           })
         );
       },

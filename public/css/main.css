@@ -165,26 +165,30 @@ p { margin: 0 0 1rem; }
 .btn:active { transform: scale(0.97); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 
+@media (hover: hover) and (pointer: fine) {
+  .btn--primary:hover { background: var(--boond-periwinkle-dark); border-color: var(--boond-periwinkle-dark); transform: translateY(-2px); }
+  .btn--lemon:hover { background: #fff; transform: translateY(-2px); }
+  .btn--saffron:hover { background: var(--boond-saffron-dark); border-color: var(--boond-saffron-dark); transform: translateY(-2px); }
+  .btn--blue:hover { background: var(--boond-blue-dark); border-color: var(--boond-blue-dark); transform: translateY(-2px); }
+  .btn--periwinkle:hover { background: var(--boond-periwinkle-dark); transform: translateY(-2px); }
+  .btn--outline:hover { background: var(--boond-navy); color: #fff; transform: translateY(-2px); }
+  .btn--ghost:hover { border-color: var(--boond-navy); background: rgba(7, 59, 112, 0.04); }
+  .icon-btn:hover { background: rgba(7, 59, 112, 0.07); }
+  .cart-pill-btn:hover { background: var(--boond-navy); color: var(--boond-lemon); }
+  .product-card:hover { transform: translate(-4px, -4px); box-shadow: 6px 6px 0 var(--boond-navy); }
+  .product-card:hover .product-card__media img { transform: scale(1.06); }
+  .col-band__visual:hover .col-band__cutout { transform: scale(1.06) rotate(2deg); }
+  .whatsapp-fab:hover { transform: scale(1.08); }
+  .footer-col a:hover { color: var(--boond-lemon); transform: translateX(3px); }
+}
+
 .btn--primary { background: var(--boond-navy); color: #fff; border-color: var(--boond-navy); }
-.btn--primary:hover { background: var(--boond-periwinkle-dark); border-color: var(--boond-periwinkle-dark); transform: translateY(-2px); }
-
 .btn--lemon { background: var(--boond-lemon); color: var(--boond-navy); border-color: var(--boond-navy); }
-.btn--lemon:hover { background: #fff; transform: translateY(-2px); }
-
 .btn--saffron { background: var(--boond-saffron); color: #fff; border-color: var(--boond-saffron); }
-.btn--saffron:hover { background: var(--boond-saffron-dark); border-color: var(--boond-saffron-dark); transform: translateY(-2px); }
-
 .btn--blue { background: var(--boond-blue); color: #fff; border-color: var(--boond-blue); }
-.btn--blue:hover { background: var(--boond-blue-dark); border-color: var(--boond-blue-dark); transform: translateY(-2px); }
-
 .btn--periwinkle { background: var(--boond-periwinkle); color: #fff; border-color: var(--boond-periwinkle); }
-.btn--periwinkle:hover { background: var(--boond-periwinkle-dark); transform: translateY(-2px); }
-
 .btn--outline { background: transparent; color: var(--boond-navy); border-color: var(--boond-navy); }
-.btn--outline:hover { background: var(--boond-navy); color: #fff; transform: translateY(-2px); }
-
 .btn--ghost { background: transparent; color: var(--boond-navy); border-color: var(--boond-border-strong); }
-.btn--ghost:hover { border-color: var(--boond-navy); background: rgba(7, 59, 112, 0.04); }
 
 .btn--danger { background: var(--status-danger); color: #fff; }
 .btn--sm { padding: 0.56rem 1.05rem; font-size: 0.78rem; }
@@ -203,9 +207,8 @@ p { margin: 0 0 1rem; }
   color: var(--boond-navy);
   font-size: 1.45rem;
   line-height: 1;
-  transition: background 0.18s ease, border-color 0.18s ease;
+  transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.15s var(--ease-out);
 }
-.icon-btn:hover { background: rgba(7, 59, 112, 0.07); }
 
 /* ==================== Promo Bar & Minimal Editorial Header ==================== */
 .promo-bar {
@@ -268,7 +271,15 @@ p { margin: 0 0 1rem; }
   mix-blend-mode: multiply;
   transition: transform 0.25s var(--ease-out);
 }
-.nav-brand:hover .nav-logo { transform: scale(1.04); }
+@media (hover: hover) and (pointer: fine) {
+  .nav-brand:hover .nav-logo { transform: scale(1.04); }
+  .col-jump-chip:hover { background: var(--boond-navy); color: #fff; border-color: var(--boond-navy); }
+  .why-row:hover { background: rgba(119, 118, 216, 0.08); padding-left: 1rem; }
+  .footer-socials a:hover { background: var(--boond-lemon); border-color: var(--boond-lemon); color: var(--boond-navy); }
+  .qty-pill button:hover { background: var(--boond-lemon-soft); }
+  .chip:hover { border-color: var(--boond-navy); }
+  .step-btn:hover { background: rgba(255, 255, 255, 0.4); }
+}
 
 .nav-links {
   display: flex;
@@ -330,9 +341,8 @@ p { margin: 0 0 1rem; }
   font-size: 0.78rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  transition: background 0.2s ease, color 0.2s ease;
+  transition: background-color 0.2s ease, color 0.2s ease, transform 0.15s var(--ease-out);
 }
-.cart-pill-btn:hover { background: var(--boond-navy); color: var(--boond-lemon); }
 .cart-badge {
   min-width: 20px;
   height: 20px;
@@ -364,7 +374,7 @@ p { margin: 0 0 1rem; }
   animation: fadeIn 0.22s ease;
 }
 .drawer-backdrop--right { justify-content: flex-end; }
-.drawer-backdrop[hidden], .search-overlay[hidden], .modal-backdrop[hidden] { display: none !important; }
+.drawer-backdrop[hidden], .modal-backdrop[hidden] { display: none !important; }
 
 .mobile-drawer {
   width: min(340px, 88vw);
@@ -470,42 +480,12 @@ p { margin: 0 0 1rem; }
   overflow: hidden;
 }
 .qty-pill button { width: 30px; height: 30px; border: none; background: transparent; color: var(--boond-navy); font-weight: 700; }
-.qty-pill button:hover { background: var(--boond-lemon-soft); }
 .qty-pill span { min-width: 26px; text-align: center; font-weight: 700; font-size: 0.86rem; }
 .text-link-danger { background: none; border: none; color: var(--status-danger); font-size: 0.8rem; font-weight: 600; padding: 0; }
 
-.search-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 130;
-  background: rgba(5, 41, 80, 0.52);
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 6vh 1rem 1rem;
-}
-.search-overlay__panel {
-  width: min(640px, 100%);
-  background: var(--boond-cream);
-  border: 1.5px solid var(--boond-navy);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-float);
-  overflow: hidden;
-}
-.search-overlay__head {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.95rem 1.25rem;
-  border-bottom: 1px solid var(--boond-border-strong);
-  color: var(--boond-navy);
-  background: #fff;
-}
-.search-overlay__head input { flex: 1; border: none; outline: none; font-size: 1.02rem; background: transparent; }
-.search-results { max-height: 58vh; overflow-y: auto; padding: 0.65rem; }
+.search-results { max-height: 58dvh; overflow-y: auto; padding: 0.65rem; }
 .search-hit { display: flex; align-items: center; gap: 0.9rem; padding: 0.65rem; border-radius: var(--radius-sm); }
-.search-hit:hover { background: var(--boond-lemon-soft); }
-.search-hit img { width: 56px; height: 56px; border-radius: var(--radius-xs); object-fit: cover; }
+.search-hit img { width: 52px; height: 52px; border-radius: var(--radius-xs); object-fit: cover; }
 
 .modal-backdrop {
   position: fixed;
@@ -990,7 +970,6 @@ p { margin: 0 0 1rem; }
   color: var(--boond-navy);
   transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
 }
-.col-jump-chip:hover { background: var(--boond-navy); color: #fff; border-color: var(--boond-navy); }
 .col-jump-chip i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 
 /* Individual Collection Editorial Band */
@@ -1065,7 +1044,6 @@ p { margin: 0 0 1rem; }
   will-change: transform;
   transition: transform 0.4s var(--ease-out);
 }
-.col-band__visual:hover .col-band__cutout { transform: scale(1.06) rotate(2deg); }
 
 .col-band__num {
   position: absolute;
@@ -1220,7 +1198,6 @@ p { margin: 0 0 1rem; }
   align-items: center;
   transition: background 0.22s ease, padding 0.22s var(--ease-out);
 }
-.step-btn:hover { background: rgba(255, 255, 255, 0.4); }
 .step-btn.is-active {
   background: var(--boond-navy);
   color: #fff;
@@ -1355,7 +1332,6 @@ p { margin: 0 0 1rem; }
   align-items: start;
   transition: background 0.2s ease, padding-left 0.25s var(--ease-out);
 }
-.why-row:hover { background: rgba(119, 118, 216, 0.08); padding-left: 1rem; }
 .why-row__num {
   font-family: var(--font-display);
   font-size: 2.3rem;
@@ -1565,9 +1541,8 @@ p { margin: 0 0 1rem; }
   font-size: 0.8rem;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  transition: all 0.18s ease;
+  transition: transform 0.16s var(--ease-out), background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
 }
-.chip:hover { border-color: var(--boond-navy); }
 .chip.is-active { background: var(--boond-navy); color: var(--boond-lemon); border-color: var(--boond-navy); }
 
 .product-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 1.5rem; }
@@ -1580,7 +1555,6 @@ p { margin: 0 0 1rem; }
   flex-direction: column;
   transition: transform 0.28s var(--ease-out), box-shadow 0.28s var(--ease-out);
 }
-.product-card:hover { transform: translate(-4px, -4px); box-shadow: 6px 6px 0 var(--boond-navy); }
 .product-card__media {
   position: relative;
   aspect-ratio: 1 / 1;
@@ -1590,7 +1564,6 @@ p { margin: 0 0 1rem; }
   display: block;
 }
 .product-card__media img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.5s var(--ease-out); }
-.product-card:hover .product-card__media img { transform: scale(1.06); }
 .product-card__badge {
   position: absolute;
   top: 12px;
@@ -1861,7 +1834,6 @@ p { margin: 0 0 1rem; }
   color: rgba(255, 255, 255, 0.82);
   transition: color 0.16s ease, transform 0.16s ease;
 }
-.footer-col a:hover { color: var(--boond-lemon); transform: translateX(3px); }
 .footer-socials { display: flex; flex-wrap: wrap; gap: 0.55rem; margin-top: 1.1rem; }
 .footer-socials a {
   padding: 0.38rem 0.85rem;
@@ -1873,7 +1845,6 @@ p { margin: 0 0 1rem; }
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
-.footer-socials a:hover { background: var(--boond-lemon); border-color: var(--boond-lemon); color: var(--boond-navy); }
 .newsletter-form { display: flex; gap: 0.5rem; margin-top: 0.75rem; }
 .newsletter-form input {
   flex: 1;
@@ -1904,7 +1875,7 @@ p { margin: 0 0 1rem; }
 .whatsapp-fab {
   position: fixed;
   right: 20px;
-  bottom: 20px;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
   z-index: 55;
   width: 52px;
   height: 52px;
@@ -1918,7 +1889,6 @@ p { margin: 0 0 1rem; }
   box-shadow: var(--shadow-md);
   transition: transform 0.2s var(--ease-out);
 }
-.whatsapp-fab:hover { transform: scale(1.08); }
 
 .toast-region {
   position: fixed;
