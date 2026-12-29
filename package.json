@@ -1,7 +1,7 @@
 {
   "name": "boond-ecommerce",
-  "version": "1.0.0",
-  "description": "BOOND — Complete Full-Stack E-Commerce Platform for Shaped Pocket Paper Soap",
+  "version": "2.0.0",
+  "description": "BOOND — Premium iOS-Inspired Full-Stack D2C E-Commerce Platform (Document DB + Vercel Blob)",
   "type": "module",
   "private": true,
   "engines": {
@@ -11,15 +11,23 @@
     "start": "node server/index.mjs",
     "dev": "node --watch server/index.mjs",
     "seed": "node server/seed.mjs",
+    "migrate:docdb": "node server/scripts/migrate-sqlite-to-docdb.mjs",
+    "blob:upload-assets": "node server/scripts/upload-brand-assets-to-blob.mjs",
+    "typecheck": "node server/scripts/build.mjs",
+    "build": "node server/scripts/build.mjs",
     "test:smoke": "node tests/smoke.mjs",
-    "test:products": "node tests/product-management.mjs"
+    "test:products": "node tests/product-management.mjs",
+    "test:audit": "node tests/docdb-blob-audit.mjs",
+    "test:all": "node tests/smoke.mjs && node tests/product-management.mjs && node tests/docdb-blob-audit.mjs"
   },
   "keywords": [
     "boond",
     "paper-soap",
     "ecommerce",
     "d2c",
-    "india"
+    "india",
+    "vercel-blob",
+    "mongodb"
   ],
   "license": "UNLICENSED"
 }

@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { state, notify } from '../store.js';
 import { escapeHtml, formatINR, formatDate, renderStars, toast, openModal, closeModal, ORDER_STATUSES } from '../utils.js';
+import { observeRollingNumbers } from '../motion.js';
 import {
   initPillTabs,
   updatePillTabs,
@@ -31,6 +32,7 @@ import { renderProductsTab } from './products.js';
 const TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'products', label: 'Products' },
+  { id: 'media', label: 'Media Library' },
   { id: 'packaging', label: 'Packaging' },
   { id: 'suppliers', label: 'Suppliers' },
   { id: 'orders', label: 'Orders' },
@@ -42,6 +44,7 @@ const TABS = [
   { id: 'reviews', label: 'Reviews' },
   { id: 'messages', label: 'Inbox' },
   { id: 'reports', label: 'Reports' },
+  { id: 'audit', label: 'Audit History' },
   { id: 'content', label: 'Content & Settings' },
 ];
 
@@ -154,6 +157,8 @@ export async function renderAdminPage(container, navigate) {
       headerHtml: `<strong>${escapeHtml(state.user?.name || 'Administrator')}</strong><span>${escapeHtml(state.user?.email || '')}</span>`,
       items: [
         { label: 'View Storefront ↗', href: '/', spa: true },
+        { label: 'Media Library', onSelect: () => switchTab('media') },
+        { label: 'Audit History', onSelect: () => switchTab('audit') },
         { label: 'Store Settings', onSelect: () => switchTab('content') },
         { type: 'separator' },
         { label: 'Export Orders CSV', href: '/api/admin/export/orders', download: true },
@@ -185,7 +190,7 @@ function renderAdminLogin(container, navigate) {
           <button type="submit" id="admin-login-submit" class="btn btn--primary btn--block btn--lg">Sign In to Console</button>
         </form>
         <div style="margin-top:1.15rem">
-          <a href="/" data-link style="font-size:0.88rem;color:var(--boond-blue);font-weight:700">← Back to BOOND Store</a>
+          <a href="/" data-link style="font-size:0.88rem;color:var(--accent-dark);font-weight:700">← Back to BOOND Store</a>
         </div>
       </div>
     </div>
@@ -287,6 +292,7 @@ async function loadTabContent(host, rootContainer, navigate) {
     const runTab = () => {
       if (activeTab === 'overview') return renderOverviewTab(host);
       if (activeTab === 'products') return renderProductsTab(host);
+      if (activeTab === 'media') return renderMediaTab(host);
       if (activeTab === 'packaging') return renderPackagingTab(host);
       if (activeTab === 'suppliers') return renderSuppliersTab(host);
       if (activeTab === 'orders') return renderOrdersTab(host);
@@ -298,6 +304,7 @@ async function loadTabContent(host, rootContainer, navigate) {
       if (activeTab === 'reviews') return renderReviewsTab(host);
       if (activeTab === 'messages') return renderMessagesTab(host);
       if (activeTab === 'reports') return renderReportsTab(host);
+      if (activeTab === 'audit') return renderAuditTab(host);
       if (activeTab === 'content') return renderContentSettingsTab(host);
       return Promise.resolve();
     };
@@ -346,21 +353,21 @@ function renderSalesSvgChart(series) {
         const y = padT + plotH * (1 - t);
         const val = Math.round(maxVal * t);
         return `
-          <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="rgba(7,59,112,0.1)" stroke-dasharray="${t === 0 ? '' : '4 4'}"/>
-          <text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#50657C" font-size="11">₹${val}</text>
+          <line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="rgba(12,12,15,0.1)" stroke-dasharray="${t === 0 ? '' : '4 4'}"/>
+          <text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#6E6C66" font-size="11">₹${val}</text>
         `;
       }).join('')}
       ${series.map((d, i) => {
         const x = padL + i * (plotW / series.length) + 5;
         const barH = Math.max(2, (Number(d.revenue || 0) / maxVal) * plotH);
         const y = padT + plotH - barH;
-        const fill = d.revenue > 0 ? '#168BD2' : 'rgba(7,59,112,0.12)';
+        const fill = d.revenue > 0 ? '#E07A22' : 'rgba(12,12,15,0.1)';
         return `
           <g>
-            <rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="5" fill="${fill}">
+            <rect x="${x}" y="${y}" width="${barW}" height="${barH}" rx="4" fill="${fill}">
               <title>${escapeHtml(d.day)}: ${formatINR(d.revenue)} (${d.orders} order(s))</title>
             </rect>
-            ${i % 2 === 0 || series.length <= 7 ? `<text x="${x + barW / 2}" y="${h - 10}" text-anchor="middle" fill="#50657C" font-size="10.5">${escapeHtml(d.label)}</text>` : ''}
+            ${i % 2 === 0 || series.length <= 7 ? `<text x="${x + barW / 2}" y="${h - 10}" text-anchor="middle" fill="#6E6C66" font-size="10.5">${escapeHtml(d.label)}</text>` : ''}
           </g>
         `;
       }).join('')}
@@ -368,29 +375,47 @@ function renderSalesSvgChart(series) {
   `;
 }
 
+function formatPersistenceEngine(engine) {
+  if (engine === 'mongodb') return 'MongoDB Atlas';
+  if (engine === 'local_docdb') return 'Local Document DB';
+  return String(engine || 'Document DB');
+}
+
+function formatStorageLabel(mode) {
+  if (mode === 'vercel_blob') return 'Vercel Blob';
+  if (mode === 'local_disk_dev') return 'Local Disk (Dev)';
+  if (mode === 'unconfigured_vercel_blob') return 'Blob Unconfigured';
+  return String(mode || 'Media Storage');
+}
+
 async function renderOverviewTab(host) {
   const data = await api.get('/api/admin/dashboard');
   const st = data.stats;
+  const p = data.persistence || {};
   pendingBadge = st.pendingOrders;
 
   host.innerHTML = `
     <div class="admin-topbar">
       <div>
         <h1>Dashboard Overview</h1>
-        <p class="muted" style="margin:0;font-size:0.9rem">Live metrics from your BOOND SQLite database.</p>
+        <p class="muted" style="margin:0;font-size:0.9rem">Live metrics from ${escapeHtml(formatPersistenceEngine(p.engine))} · Media: ${escapeHtml(formatStorageLabel(p.media_storage))}.</p>
       </div>
-      <span class="badge badge--Confirmed">Currency: INR (₹)</span>
+      <div style="display:flex;gap:0.45rem;flex-wrap:wrap">
+        <span class="badge badge--${p.persistent_production ? 'Delivered' : 'Pending'}">${escapeHtml(formatPersistenceEngine(p.engine))}</span>
+        <span class="badge badge--${p.media_storage === 'vercel_blob' ? 'Delivered' : 'Confirmed'}">${escapeHtml(formatStorageLabel(p.media_storage))}</span>
+        <span class="badge badge--Confirmed">INR (₹)</span>
+      </div>
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi-card kpi-card--blue"><div class="kpi-card__label">Total Sales</div><div class="kpi-card__value">${formatINR(st.totalSales)}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Est. Net Profit</div><div class="kpi-card__value">${formatINR(st.netProfitEstimate ?? st.totalSales)}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Total Orders</div><div class="kpi-card__value">${st.totalOrders}</div></div>
-      <div class="kpi-card kpi-card--warn"><div class="kpi-card__label">Pending Orders</div><div class="kpi-card__value">${st.pendingOrders}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Expenses</div><div class="kpi-card__value">${formatINR(st.totalExpenses || 0)}</div></div>
-      <div class="kpi-card ${st.openReturnsCount ? 'kpi-card--warn' : ''}"><div class="kpi-card__label">Open Returns</div><div class="kpi-card__value">${st.openReturnsCount || 0}</div></div>
-      <div class="kpi-card ${st.lowStockCount ? 'kpi-card--warn' : ''}"><div class="kpi-card__label">Low Product Stock</div><div class="kpi-card__value">${st.lowStockCount}</div></div>
-      <div class="kpi-card ${st.lowPackagingCount ? 'kpi-card--warn' : ''}"><div class="kpi-card__label">Low Packaging</div><div class="kpi-card__value">${st.lowPackagingCount || 0}</div></div>
+      <div class="kpi-card kpi-card--blue"><div class="kpi-card__label">Total Sales</div><div class="kpi-card__value" data-roll-number="${st.totalSales}" data-roll-format="inr">${formatINR(st.totalSales)}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Est. Net Profit</div><div class="kpi-card__value" data-roll-number="${st.netProfitEstimate ?? st.totalSales}" data-roll-format="inr">${formatINR(st.netProfitEstimate ?? st.totalSales)}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Total Orders</div><div class="kpi-card__value" data-roll-number="${st.totalOrders}">${st.totalOrders}</div></div>
+      <div class="kpi-card kpi-card--warn"><div class="kpi-card__label">Pending Orders</div><div class="kpi-card__value" data-roll-number="${st.pendingOrders}">${st.pendingOrders}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Expenses</div><div class="kpi-card__value" data-roll-number="${st.totalExpenses || 0}" data-roll-format="inr">${formatINR(st.totalExpenses || 0)}</div></div>
+      <div class="kpi-card ${st.openReturnsCount ? 'kpi-card--warn' : ''}"><div class="kpi-card__label">Open Returns</div><div class="kpi-card__value" data-roll-number="${st.openReturnsCount || 0}">${st.openReturnsCount || 0}</div></div>
+      <div class="kpi-card ${st.lowStockCount ? 'kpi-card--warn' : ''}"><div class="kpi-card__label">Low Product Stock</div><div class="kpi-card__value" data-roll-number="${st.lowStockCount}">${st.lowStockCount}</div></div>
+      <div class="kpi-card ${st.lowPackagingCount ? 'kpi-card--warn' : ''}"><div class="kpi-card__label">Low Packaging</div><div class="kpi-card__value" data-roll-number="${st.lowPackagingCount || 0}">${st.lowPackagingCount || 0}</div></div>
     </div>
 
     <div class="admin-2col">
@@ -402,7 +427,7 @@ async function renderOverviewTab(host) {
       <div class="admin-panel">
         <div class="admin-panel__head"><h2>Low-Stock Products</h2></div>
         ${data.lowStockProducts.length ? data.lowStockProducts.map((p) => `
-          <div style="display:flex;align-items:center;gap:0.75rem;padding:0.55rem 0;border-bottom:1px solid var(--boond-border)">
+          <div style="display:flex;align-items:center;gap:0.75rem;padding:0.55rem 0;border-bottom:1px solid var(--line-light)">
             <img src="${escapeHtml(p.image_url)}" alt="" class="data-table__thumb" />
             <div style="flex:1"><strong>${escapeHtml(p.name)}</strong><div class="muted" style="font-size:0.78rem">${escapeHtml(p.sku)}</div></div>
             <span class="badge badge--Cancelled">${p.stock} left</span>
@@ -434,6 +459,272 @@ async function renderOverviewTab(host) {
       ` : '<p class="muted" style="margin:0">No orders placed yet. Orders submitted from checkout will appear here immediately.</p>'}
     </div>
   `;
+  observeRollingNumbers(host);
+}
+
+/* ==================== MEDIA LIBRARY (VERCEL BLOB / LOCAL DEV) ==================== */
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function renderMediaTab(host) {
+  const data = await api.get('/api/admin/media');
+  const assets = data.assets || [];
+  const storage = data.storage || {};
+  const isBlob = storage.provider === 'vercel_blob';
+  const unconfigured = storage.provider === 'unconfigured_vercel_blob';
+  let folder = 'products';
+
+  host.innerHTML = `
+    <div class="admin-topbar">
+      <div>
+        <h1>Media Library (${assets.length})</h1>
+        <p class="muted" style="margin:0;font-size:0.9rem">
+          Uploaded images persisted via <strong>${escapeHtml(formatStorageLabel(storage.provider))}</strong>
+          ${storage.access ? ` · Access: ${escapeHtml(storage.access)}` : ''}
+          · Max ${Math.round(Number(storage.max_upload_bytes || 4 * 1024 * 1024) / (1024 * 1024))} MB
+        </p>
+      </div>
+      <div style="display:flex;gap:0.55rem;flex-wrap:wrap;align-items:center">
+        <span class="badge ${isBlob ? 'badge--Delivered' : (unconfigured ? 'badge--Cancelled' : 'badge--Pending')}">
+          ${isBlob ? 'Vercel Blob Active' : (unconfigured ? 'Token Required on Vercel' : 'Local Dev Storage')}
+        </span>
+        <select id="media-folder-sel" aria-label="Upload folder" style="padding:0.44rem 0.7rem;border-radius:999px;border:1px solid var(--line-light-strong);background:#fff;font-size:0.82rem">
+          <option value="products">Folder: products</option>
+          <option value="gallery">Folder: gallery</option>
+          <option value="banners">Folder: banners</option>
+          <option value="brand">Folder: brand</option>
+        </select>
+        <label class="btn btn--primary btn--sm" style="cursor:pointer">
+          + Upload Media
+          <input type="file" id="media-upload-input" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
+        </label>
+      </div>
+    </div>
+
+    ${unconfigured ? `
+      <div class="admin-panel" style="border-color:var(--status-danger);background:var(--status-danger-bg);color:var(--status-danger)">
+        <strong>Vercel Blob is not configured.</strong> Add the server-side Blob read/write token in your Vercel project environment variables to enable persistent production image uploads.
+      </div>
+    ` : ''}
+
+    <div id="media-upload-progress" class="admin-panel" style="display:none">
+      <div class="upload-progress">
+        <div class="upload-progress__row">
+          <span id="media-up-label">Uploading...</span>
+          <strong id="media-up-pct">0%</strong>
+        </div>
+        <div class="upload-progress__track"><div class="upload-progress__fill" id="media-up-fill"></div></div>
+      </div>
+    </div>
+
+    <div class="admin-panel">
+      ${assets.length ? `
+        <div class="media-library-grid">
+          ${assets.map((a) => `
+            <article class="media-card">
+              <div class="media-card__thumb img-shell">
+                <img src="${escapeHtml(a.url)}" alt="${escapeHtml(a.original_name || 'Uploaded media')}" loading="lazy" />
+              </div>
+              <div class="media-card__body">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:0.35rem">
+                  <span class="badge ${a.in_use ? 'badge--Delivered' : 'badge--Pending'}">${a.in_use ? 'In Use' : 'Unused'}</span>
+                  <span class="muted tabular-nums">${formatBytes(a.size_bytes)}</span>
+                </div>
+                <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${escapeHtml(a.original_name || a.pathname || a.url)}">${escapeHtml(a.original_name || a.pathname || 'Asset')}</strong>
+                <span class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(a.mime || '')} · ${escapeHtml(a.storage || '')}</span>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.35rem;margin-top:0.25rem">
+                  <button type="button" class="btn btn--ghost btn--sm" data-media-copy="${escapeHtml(a.url)}">Copy URL</button>
+                  <label class="btn btn--ghost btn--sm" style="cursor:pointer;justify-content:center">
+                    Replace
+                    <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-media-replace="${escapeHtml(a.url)}" hidden />
+                  </label>
+                  <button type="button" class="btn btn--danger btn--sm" style="grid-column:1/-1" data-media-del="${escapeHtml(a.url)}" data-media-inuse="${a.in_use ? '1' : '0'}">Delete Asset</button>
+                </div>
+              </div>
+            </article>
+          `).join('')}
+        </div>
+      ` : '<p class="muted" style="margin:0">No uploaded media assets yet. Upload product photos, gallery images, or banners above.</p>'}
+    </div>
+  `;
+
+  hydrateProgressiveImages(host);
+
+  const folderSel = host.querySelector('#media-folder-sel');
+  folderSel?.addEventListener('change', () => { folder = folderSel.value || 'products'; });
+
+  const progWrap = host.querySelector('#media-upload-progress');
+  const progLabel = host.querySelector('#media-up-label');
+  const progPct = host.querySelector('#media-up-pct');
+  const progFill = host.querySelector('#media-up-fill');
+  const setProgress = (label, pct) => {
+    progWrap.style.display = 'block';
+    progLabel.textContent = label;
+    progPct.textContent = `${pct}%`;
+    progFill.style.transform = `scaleX(${Math.max(0, Math.min(100, pct)) / 100})`;
+  };
+
+  host.querySelector('#media-upload-input')?.addEventListener('change', async (e) => {
+    const files = [...(e.target.files || [])];
+    if (!files.length) return;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        await api.uploadImage(f, {
+          folder,
+          onProgress: (pct) => setProgress(`Uploading ${i + 1}/${files.length}: ${f.name}`, pct),
+        });
+      }
+      toast(`Uploaded ${files.length} image(s)!`, 'success');
+      renderMediaTab(host);
+    } catch (err) {
+      progWrap.style.display = 'none';
+      toast(err.message, 'error');
+    }
+    e.target.value = '';
+  });
+
+  host.querySelectorAll('[data-media-copy]').forEach((btn) =>
+    btn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(btn.dataset.mediaCopy);
+        toast('Media URL copied!', 'success');
+      } catch {
+        toast(btn.dataset.mediaCopy, 'info');
+      }
+    })
+  );
+
+  host.querySelectorAll('[data-media-replace]').forEach((inp) =>
+    inp.addEventListener('change', async () => {
+      const file = inp.files?.[0];
+      if (!file) return;
+      const oldUrl = inp.dataset.mediaReplace;
+      try {
+        const res = await api.replaceImage(file, oldUrl, {
+          folder,
+          onProgress: (pct) => setProgress(`Replacing asset with ${file.name}`, pct),
+        });
+        toast(`Replacement uploaded (${res.url}). Link it inside your product or banner.`, 'success');
+        renderMediaTab(host);
+      } catch (err) {
+        progWrap.style.display = 'none';
+        toast(err.message, 'error');
+      }
+    })
+  );
+
+  host.querySelectorAll('[data-media-del]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const url = btn.dataset.mediaDel;
+      const inUse = btn.dataset.mediaInuse === '1';
+      if (inUse) {
+        toast('This image is referenced by a product or banner. Unlink it first before deleting.', 'error');
+        return;
+      }
+      openHoldConfirmModal({
+        title: 'Delete Media Asset',
+        description: 'This permanently deletes the uploaded file from storage and removes its media record.',
+        detailHtml: `<code style="word-break:break-all">${escapeHtml(url)}</code>`,
+        confirmLabel: 'Hold to Delete',
+        loadingText: 'Deleting...',
+        successText: 'Deleted',
+        onConfirm: async () => {
+          try {
+            await api.del('/api/admin/media', { url });
+            toast('Media asset deleted.', 'info');
+            renderMediaTab(host);
+          } catch (err) {
+            toast(err.message, 'error');
+            throw err;
+          }
+        },
+      });
+    })
+  );
+}
+
+/* ==================== AUDIT HISTORY ==================== */
+async function renderAuditTab(host) {
+  let entityFilter = '';
+  const ENTITY_OPTIONS = [
+    { value: '', label: 'All Entities', triggerLabel: 'Filter: All' },
+    { value: 'auth', label: 'Auth / Security', triggerLabel: 'Filter: Auth' },
+    { value: 'product', label: 'Products', triggerLabel: 'Filter: Products' },
+    { value: 'category', label: 'Categories', triggerLabel: 'Filter: Categories' },
+    { value: 'media', label: 'Media / Blob', triggerLabel: 'Filter: Media' },
+    { value: 'order', label: 'Orders', triggerLabel: 'Filter: Orders' },
+    { value: 'coupon', label: 'Coupons', triggerLabel: 'Filter: Coupons' },
+    { value: 'review', label: 'Reviews', triggerLabel: 'Filter: Reviews' },
+    { value: 'settings', label: 'Settings / CMS', triggerLabel: 'Filter: Settings' },
+    { value: 'supplier', label: 'Suppliers', triggerLabel: 'Filter: Suppliers' },
+    { value: 'expense', label: 'Expenses', triggerLabel: 'Filter: Expenses' },
+    { value: 'return', label: 'Returns', triggerLabel: 'Filter: Returns' },
+  ];
+
+  host.innerHTML = `
+    <div class="admin-topbar">
+      <div>
+        <h1>Audit History</h1>
+        <p class="muted" style="margin:0;font-size:0.9rem">Immutable log of critical admin mutations, pricing edits, stock changes, and uploads.</p>
+      </div>
+      ${renderOriginDropdownButton({ id: 'audit-entity-btn', label: 'Filter: All', ariaLabel: 'Filter audit logs by entity type' })}
+    </div>
+    <div class="admin-panel" id="audit-table-host"></div>
+  `;
+
+  async function load() {
+    const params = new URLSearchParams({ limit: '150' });
+    if (entityFilter) params.set('entity_type', entityFilter);
+    const target = host.querySelector('#audit-table-host');
+    const { result: res, showedSkeleton } = await withDelayedSkeleton(
+      target,
+      () => tableSkeletonHtml(6),
+      () => api.get(`/api/admin/audit-logs?${params.toString()}`),
+      { delayMs: 90, minShowMs: 160 }
+    );
+    const logs = res.logs || [];
+    if (!logs.length) {
+      target.innerHTML = '<p class="muted" style="margin:0">No audit entries found for this filter yet.</p>';
+      return;
+    }
+    target.innerHTML = `
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th><th>Summary</th></tr></thead>
+          <tbody>
+            ${logs.map((l) => `
+              <tr>
+                <td style="white-space:nowrap;font-size:0.8rem">${formatDate(l.created_at)}</td>
+                <td><strong>${escapeHtml(l.actor_name || 'System')}</strong><div class="muted" style="font-size:0.75rem">${escapeHtml(l.actor_email || '')}</div></td>
+                <td><code style="font-size:0.78rem">${escapeHtml(l.action || '')}</code></td>
+                <td><span class="badge badge--Confirmed">${escapeHtml(l.entity_type || 'system')}</span>${l.entity_id ? ` <span class="muted">#${escapeHtml(String(l.entity_id))}</span>` : ''}</td>
+                <td style="max-width:340px">${escapeHtml(l.summary || '')}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    if (showedSkeleton) triggerHandoffEnter(target);
+  }
+
+  bindOriginDropdownButton(host.querySelector('#audit-entity-btn'), {
+    align: 'end',
+    ariaLabel: 'Filter audit logs by entity type',
+    getValue: () => entityFilter,
+    options: ENTITY_OPTIONS,
+    onChange: (val) => {
+      entityFilter = val;
+      load();
+    },
+  });
+
+  await load();
 }
 
 /* ==================== TAB 2: PRODUCTS & CATEGORIES (see ./products.js) ==================== */
@@ -997,6 +1288,10 @@ async function renderContentSettingsTab(host) {
               <div style="flex:1;min-width:180px">
                 <input name="banner_url" id="st-banner-url" value="${escapeHtml(s.banner_url || '/assets/brand/banner.webp')}" style="margin-bottom:0.4rem" />
                 <input type="file" id="st-banner-file" accept="image/png,image/jpeg,image/webp" />
+                <div class="upload-progress" id="st-banner-prog" style="display:none">
+                  <div class="upload-progress__row"><span>Uploading banner...</span><strong id="st-banner-pct">0%</strong></div>
+                  <div class="upload-progress__track"><div class="upload-progress__fill" id="st-banner-fill"></div></div>
+                </div>
               </div>
             </div>
           </div>
@@ -1040,13 +1335,25 @@ async function renderContentSettingsTab(host) {
   host.querySelector('#st-banner-file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const prog = host.querySelector('#st-banner-prog');
+    const pctEl = host.querySelector('#st-banner-pct');
+    const fillEl = host.querySelector('#st-banner-fill');
     try {
-      const up = await api.uploadImage(file);
+      if (prog) prog.style.display = 'flex';
+      const up = await api.uploadImage(file, {
+        folder: 'banners',
+        onProgress: (pct) => {
+          if (pctEl) pctEl.textContent = `${pct}%`;
+          if (fillEl) fillEl.style.transform = `scaleX(${pct / 100})`;
+        },
+      });
       host.querySelector('#st-banner-url').value = up.url;
       host.querySelector('#st-banner-prev').src = up.url;
       toast('Banner uploaded! Click Save All Settings to publish.', 'success');
     } catch (err) {
       toast(err.message, 'error');
+    } finally {
+      window.setTimeout(() => { if (prog) prog.style.display = 'none'; }, 600);
     }
   });
 

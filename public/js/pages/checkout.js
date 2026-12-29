@@ -1,11 +1,7 @@
 import { api } from '../api.js';
 import { state, clearCart, setCouponCode } from '../store.js';
 import { escapeHtml, formatINR, formatDate, toast, openModal, closeModal, INDIAN_STATES, analyticsTrack } from '../utils.js';
-import {
-  cardSkeletonHtml,
-  withDelayedSkeleton,
-  runButtonProgress,
-} from '../interactions.js';
+import { cardSkeletonHtml, withDelayedSkeleton, runButtonProgress } from '../interactions.js';
 
 export async function renderCheckoutPage(container, navigate) {
   if (!state.cart.length) {
@@ -15,7 +11,7 @@ export async function renderCheckoutPage(container, navigate) {
         <div class="container">
           <div class="empty-state-box">
             <h3>Your bag is empty</h3>
-            <p class="muted">Add a BOOND edition to your cart before checking out.</p>
+            <p class="muted">Add a BOOND edition to your bag before checking out.</p>
             <a href="/shop" data-link class="btn btn--primary">Shop Editions</a>
           </div>
         </div>
@@ -56,7 +52,7 @@ export async function renderCheckoutPage(container, navigate) {
     <section class="section section--cream">
       <div class="container checkout-grid">
         <form id="checkout-form" class="card">
-          <h2 style="font-size:1.3rem;margin-bottom:1rem">Delivery Details</h2>
+          <h2 style="font-size:1.25rem;margin-bottom:1rem">Delivery Details</h2>
           <div class="form-grid">
             <div class="field field--full">
               <label for="co-name">Full Name</label>
@@ -64,7 +60,7 @@ export async function renderCheckoutPage(container, navigate) {
             </div>
             <div class="field">
               <label for="co-phone">Mobile Number (10-digit Indian)</label>
-              <input id="co-phone" name="customer_phone" required pattern="[0-9+\\s-]{10,15}" value="${escapeHtml(state.user?.phone || '')}" placeholder="9876543210" />
+              <input id="co-phone" name="customer_phone" type="tel" inputmode="tel" required pattern="[0-9+\\s-]{10,15}" value="${escapeHtml(state.user?.phone || '')}" placeholder="9876543210" />
             </div>
             <div class="field">
               <label for="co-email">Email Address</label>
@@ -87,7 +83,7 @@ export async function renderCheckoutPage(container, navigate) {
             </div>
             <div class="field">
               <label for="co-pin">PIN Code (6 digits)</label>
-              <input id="co-pin" name="pincode" required pattern="[1-9][0-9]{5}" maxlength="6" placeholder="302001" />
+              <input id="co-pin" name="pincode" inputmode="numeric" required pattern="[1-9][0-9]{5}" maxlength="6" placeholder="302001" />
             </div>
             <div class="field">
               <label for="co-notes">Delivery Note (optional)</label>
@@ -95,7 +91,7 @@ export async function renderCheckoutPage(container, navigate) {
             </div>
           </div>
 
-          <h2 style="font-size:1.3rem;margin:1.25rem 0 0.85rem">Payment Method</h2>
+          <h2 style="font-size:1.25rem;margin:1.25rem 0 0.85rem">Payment Method</h2>
           ${codAllowed ? `
             <label class="pay-option ${selectedPayment === 'COD' ? 'is-selected' : ''}" data-pay-label="COD">
               <input type="radio" name="payment_method" value="COD" ${selectedPayment === 'COD' ? 'checked' : ''} style="margin-top:4px" />
@@ -110,14 +106,14 @@ export async function renderCheckoutPage(container, navigate) {
               <input type="radio" name="payment_method" value="ONLINE_TEST" ${selectedPayment === 'ONLINE_TEST' ? 'checked' : ''} style="margin-top:4px" />
               <div>
                 <strong>Online Payment <span class="badge badge--Confirmed" style="margin-left:0.35rem">TEST MODE</span></strong>
-                <div class="muted" style="font-size:0.84rem">Simulated gateway checkout with strict server-side HMAC signature verification. Never marks paid automatically.</div>
+                <div class="muted" style="font-size:0.84rem">Simulated gateway checkout with strict server-side HMAC-SHA256 verification.</div>
               </div>
             </label>
           ` : ''}
           ${!codAllowed && !onlineAllowed ? '<p style="color:var(--status-danger)">Payment methods are currently unavailable.</p>' : ''}
 
-          <button type="submit" class="btn btn--saffron btn--lg btn--block" id="co-submit-btn" style="margin-top:1rem" ${(!codAllowed && !onlineAllowed) || quote.errors.length ? 'disabled' : ''}>
-            Place Order • ${formatINR(quote.total_inr)}
+          <button type="submit" class="btn btn--primary btn--lg btn--block" id="co-submit-btn" style="margin-top:1rem" ${(!codAllowed && !onlineAllowed) || quote.errors.length ? 'disabled' : ''}>
+            Place Order · ${formatINR(quote.total_inr)}
           </button>
           ${quote.errors.length ? `<p style="color:var(--status-danger);font-size:0.86rem;margin-top:0.6rem">${escapeHtml(quote.errors[0])}</p>` : ''}
         </form>
@@ -125,13 +121,13 @@ export async function renderCheckoutPage(container, navigate) {
         <div class="card">
           <h3 style="margin-bottom:0.8rem">Order Summary (${quote.items.length})</h3>
           ${quote.items.map((it) => `
-            <div style="display:flex;gap:0.75rem;align-items:center;padding:0.55rem 0;border-bottom:1px solid var(--boond-border)">
+            <div style="display:flex;gap:0.75rem;align-items:center;padding:0.55rem 0;border-bottom:1px solid var(--line-light)">
               <img src="${escapeHtml(it.image_url)}" alt="${escapeHtml(it.name)}" style="width:52px;height:52px;border-radius:10px;object-fit:cover" />
               <div style="flex:1;min-width:0">
-                <div style="font-weight:700;font-size:0.9rem;color:var(--boond-navy)">${escapeHtml(it.name)} × ${it.quantity}</div>
+                <div style="font-weight:600;font-size:0.9rem;color:var(--ink-dark)">${escapeHtml(it.name)} × ${it.quantity}</div>
                 <div class="muted" style="font-size:0.78rem">${escapeHtml(it.variant_label)}</div>
               </div>
-              <strong>${formatINR(it.line_total_inr)}</strong>
+              <strong class="tabular-nums">${formatINR(it.line_total_inr)}</strong>
             </div>
           `).join('')}
 
@@ -163,11 +159,7 @@ export async function renderCheckoutPage(container, navigate) {
   container.querySelector('#co-coupon-apply')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const code = container.querySelector('#co-coupon-input').value.trim().toUpperCase();
-    if (!code) {
-      setCouponCode('');
-      renderCheckoutPage(container, navigate);
-      return;
-    }
+    if (!code) { setCouponCode(''); renderCheckoutPage(container, navigate); return; }
     try {
       await runButtonProgress(
         btn,
@@ -205,23 +197,15 @@ export async function renderCheckoutPage(container, navigate) {
           coupon_code: state.couponCode,
           items: state.cart.map((i) => ({ product_id: i.product_id, variant_label: i.variant_label, quantity: i.quantity })),
         }),
-        {
-          loadingText: 'Placing order...',
-          successText: 'Order Placed',
-          errorText: 'Order Failed',
-          restoreOnSuccess: false,
-        }
+        { loadingText: 'Placing order...', successText: 'Order Placed', errorText: 'Order Failed', restoreOnSuccess: false }
       );
 
       clearCart();
-      // Refresh stock counts locally in background
       api.get('/api/products').then((d) => { state.products = d.products; }).catch(() => {});
       analyticsTrack('purchase', { transaction_id: res.order.order_number, value: res.order.total_inr });
 
       if (res.payment_intent) {
-        openTestGatewayModal(res.order, res.payment_intent, (finalOrder) => {
-          renderOrderConfirmation(container, finalOrder);
-        });
+        openTestGatewayModal(res.order, res.payment_intent, (finalOrder) => renderOrderConfirmation(container, finalOrder));
       } else {
         renderOrderConfirmation(container, res.order);
       }
@@ -235,19 +219,19 @@ function openTestGatewayModal(order, intent, onDone) {
   openModal(
     'BOOND Test Payment Gateway',
     `
-      <div style="background:var(--boond-light-blue);padding:0.9rem 1rem;border-radius:12px;margin-bottom:1rem">
+      <div style="background:var(--bg-warm-2);padding:0.9rem 1rem;border-radius:12px;margin-bottom:1rem;border:1px solid var(--line-light)">
         <div style="display:flex;justify-content:space-between"><span>Order ID</span><strong>${escapeHtml(order.order_number)}</strong></div>
         <div style="display:flex;justify-content:space-between"><span>Gateway Order</span><code style="font-size:0.82rem">${escapeHtml(intent.provider_order_id)}</code></div>
-        <div style="display:flex;justify-content:space-between;margin-top:0.35rem;font-size:1.1rem"><strong>Amount</strong><strong>${formatINR(intent.amount_inr)}</strong></div>
+        <div style="display:flex;justify-content:space-between;margin-top:0.35rem;font-size:1.1rem"><strong>Amount</strong><strong class="tabular-nums">${formatINR(intent.amount_inr)}</strong></div>
       </div>
-      <p class="muted" style="font-size:0.9rem">
-        This order is currently <strong>AWAITING VERIFICATION</strong>. Simulate a payment provider webhook below to test our server-side HMAC-SHA256 signature verification flow:
+      <p class="muted" style="font-size:0.88rem">
+        This order is <strong>AWAITING VERIFICATION</strong>. Simulate a payment webhook below to verify our server-side HMAC-SHA256 flow:
       </p>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;margin-top:1rem">
-        <button type="button" class="btn btn--primary" id="gw-verify-ok">Simulate Verified Payment</button>
-        <button type="button" class="btn btn--outline" id="gw-verify-fail">Simulate Failed Payment</button>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.65rem;margin-top:1rem">
+        <button type="button" class="btn btn--primary" id="gw-verify-ok">Simulate Verified</button>
+        <button type="button" class="btn btn--outline" id="gw-verify-fail">Simulate Failed</button>
       </div>
-      <button type="button" class="btn btn--ghost btn--block btn--sm" id="gw-pay-later" style="margin-top:0.75rem">Close &amp; Leave Unpaid (Pending)</button>
+      <button type="button" class="btn btn--ghost btn--block btn--sm" id="gw-pay-later" style="margin-top:0.7rem">Close &amp; Leave Unpaid</button>
     `,
     {
       onMount: (root) => {
@@ -264,12 +248,7 @@ function openTestGatewayModal(order, intent, onDone) {
                 });
                 return api.post('/api/payments/verify-test', sim.callback_payload);
               },
-              {
-                loadingText: 'Verifying...',
-                successText: 'Verified',
-                errorText: 'Failed',
-                restoreOnSuccess: false,
-              }
+              { loadingText: 'Verifying...', successText: 'Verified', errorText: 'Failed', restoreOnSuccess: false }
             );
             closeModal();
             toast('Payment signature verified! Order confirmed.', 'success');
@@ -282,10 +261,7 @@ function openTestGatewayModal(order, intent, onDone) {
         };
         root.querySelector('#gw-verify-ok')?.addEventListener('click', (e) => handleSim('success', e.currentTarget));
         root.querySelector('#gw-verify-fail')?.addEventListener('click', (e) => handleSim('failed', e.currentTarget));
-        root.querySelector('#gw-pay-later')?.addEventListener('click', () => {
-          closeModal();
-          onDone(order);
-        });
+        root.querySelector('#gw-pay-later')?.addEventListener('click', () => { closeModal(); onDone(order); });
       },
     }
   );
@@ -293,27 +269,31 @@ function openTestGatewayModal(order, intent, onDone) {
 
 export function renderOrderConfirmation(container, order) {
   container.innerHTML = `
-    <section class="section section--cream">
-      <div class="container" style="max-width:740px">
-        <div class="card" style="text-align:center;padding:2.2rem">
-          <div style="width:68px;height:68px;border-radius:50%;margin:0 auto 1rem;background:var(--status-success-bg);color:var(--status-success);display:flex;align-items:center;justify-content:center;font-size:2rem">✓</div>
+    <section class="section section--cream pdp-section">
+      <div class="container" style="max-width:720px">
+        <div class="card" style="text-align:center;padding:2.6rem 2rem">
+          <div class="confirm-check" aria-hidden="true">
+            <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 6L9 17l-5-5" />
+            </svg>
+          </div>
           <span class="eyebrow">Order Received</span>
-          <h1>Thank You, ${escapeHtml(order.customer_name)}!</h1>
-          <p class="muted">Your order ID is <strong style="color:var(--boond-navy);font-size:1.05rem">${escapeHtml(order.order_number)}</strong></p>
+          <h1 style="font-size:clamp(1.9rem,4vw,2.6rem)">Thank you, ${escapeHtml(order.customer_name)}.</h1>
+          <p class="muted">Your order ID is <strong style="color:var(--ink-dark)">${escapeHtml(order.order_number)}</strong></p>
 
-          <div style="display:flex;justify-content:center;gap:0.6rem;flex-wrap:wrap;margin:0.8rem 0 1.4rem">
+          <div style="display:flex;justify-content:center;gap:0.5rem;flex-wrap:wrap;margin:0.9rem 0 1.5rem">
             <span class="badge badge--${escapeHtml(order.order_status)}">Order: ${escapeHtml(order.order_status)}</span>
             <span class="badge badge--${escapeHtml(order.payment_status)}">Payment: ${escapeHtml(order.payment_status.replaceAll('_', ' '))}</span>
           </div>
 
-          <div style="text-align:left;background:var(--boond-cream);padding:1.1rem;border-radius:14px;margin-bottom:1.25rem">
+          <div style="text-align:left;background:var(--bg-warm-2);padding:1.15rem;border-radius:14px;border:1px solid var(--line-light);margin-bottom:1.4rem">
             ${(order.items || []).map((it) => `
-              <div style="display:flex;justify-content:space-between;padding:0.35rem 0;border-bottom:1px dashed var(--boond-border)">
+              <div style="display:flex;justify-content:space-between;padding:0.4rem 0;border-bottom:1px solid var(--line-light)">
                 <span>${escapeHtml(it.product_name)} (${escapeHtml(it.variant_label)}) × ${it.quantity}</span>
-                <strong>${formatINR(it.line_total_inr)}</strong>
+                <strong class="tabular-nums">${formatINR(it.line_total_inr)}</strong>
               </div>
             `).join('')}
-            <div class="summary-row summary-row--total" style="border-top:none;margin-top:0.25rem;padding-top:0.4rem">
+            <div class="summary-row summary-row--total" style="border-top:none;margin-top:0.25rem;padding-top:0.5rem">
               <span>Total (${escapeHtml(order.payment_method)})</span>
               <span>${formatINR(order.total_inr)}</span>
             </div>
@@ -323,7 +303,7 @@ export function renderOrderConfirmation(container, order) {
             <p class="muted" style="font-size:0.82rem;margin:0.25rem 0 0">Placed on ${formatDate(order.created_at)}</p>
           </div>
 
-          <div style="display:flex;gap:0.75rem;justify-content:center;flex-wrap:wrap">
+          <div style="display:flex;gap:0.7rem;justify-content:center;flex-wrap:wrap">
             <a href="/track?order=${encodeURIComponent(order.order_number)}" data-link class="btn btn--primary">Track This Order</a>
             <a href="/shop" data-link class="btn btn--ghost">Continue Shopping</a>
           </div>

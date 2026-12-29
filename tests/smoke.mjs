@@ -8,14 +8,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const PORT = 3457;
 const BASE = `http://127.0.0.1:${PORT}`;
-const TEST_DB = path.join(ROOT, 'data', 'smoke-test.db');
+const TEST_DOCDB = path.join(ROOT, 'data', 'smoke-docdb');
 const TEST_UPLOADS = path.join(ROOT, 'data', 'smoke-uploads');
 const ADMIN_EMAIL = 'smoke-admin@boond.in';
 const ADMIN_PASS = 'SmokeTest#2026!';
 
-for (const f of [TEST_DB, `${TEST_DB}-wal`, `${TEST_DB}-shm`]) {
-  if (fs.existsSync(f)) fs.unlinkSync(f);
-}
+fs.rmSync(TEST_DOCDB, { recursive: true, force: true });
 fs.rmSync(TEST_UPLOADS, { recursive: true, force: true });
 
 const child = spawn(process.execPath, ['server/index.mjs'], {
@@ -24,7 +22,9 @@ const child = spawn(process.execPath, ['server/index.mjs'], {
     ...process.env,
     PORT: String(PORT),
     HOST: '127.0.0.1',
-    DATABASE_PATH: TEST_DB,
+    DOCDB_DIR: TEST_DOCDB,
+    MONGODB_URI: '',
+    BLOB_READ_WRITE_TOKEN: '',
     UPLOADS_DIR: TEST_UPLOADS,
     ADMIN_EMAIL,
     ADMIN_PASSWORD: ADMIN_PASS,
@@ -75,10 +75,13 @@ try {
   const cust = new Client();
   const admin = new Client();
 
-  // Health & SEO
+  // Health, CSP & SEO
   const health = await anon.req('/api/health');
   assert.equal(health.status, 200);
   assert.equal(health.data.db, true);
+  assert.equal(health.data.persistence?.engine, 'local_docdb');
+  assert.ok(health.headers.get('content-security-policy'), 'CSP header must be present');
+  assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
 
   const sitemap = await anon.req('/sitemap.xml');
   assert.equal(sitemap.status, 200);
@@ -195,6 +198,22 @@ try {
   assert.equal(okVerify.data.order.payment_status, 'VERIFIED');
   assert.equal(okVerify.data.order.order_status, 'Confirmed');
   console.log('6. Order creation, atomic stock decrement & HMAC payment verification verified.');
+
+  // Wishlist auth & CRUD
+  assert.equal((await anon.req('/api/wishlist')).status, 401);
+  const wAdd = await cust.req('/api/wishlist', { method: 'POST', body: { product_id: gamer.id } });
+  assert.equal(wAdd.status, 201);
+  assert.ok(wAdd.data.product_ids.includes(gamer.id));
+  const wList = await cust.req('/api/wishlist');
+  assert.equal(wList.status, 200);
+  assert.equal(wList.data.products.length, 1);
+  const wDel = await cust.req(`/api/wishlist/${gamer.id}`, { method: 'DELETE' });
+  assert.equal(wDel.status, 200);
+  assert.equal(wDel.data.product_ids.length, 0);
+
+  // Customer audit-logs & media forbidden
+  assert.equal((await cust.req('/api/admin/audit-logs')).status, 403);
+  assert.equal((await cust.req('/api/admin/media')).status, 403);
 
   // Track order privacy check
   const trackDeny = await anon.req(`/api/orders/track/${ordRes.data.order.order_number}`);
@@ -325,6 +344,31 @@ try {
   });
   assert.equal(exp.status, 201);
 
+  const expEdit = await admin.req(`/api/admin/expenses/${exp.data.expense.id}`, {
+    method: 'PUT',
+    body: { title: 'Updated Sleeve Batch', amount_inr: 3500 },
+  });
+  assert.equal(expEdit.status, 200);
+  assert.equal(expEdit.data.expense.amount_inr, 3500);
+  await admin.req(`/api/admin/expenses/${exp.data.expense.id}`, {
+    method: 'PUT',
+    body: { title: 'Initial Sleeve Batch', amount_inr: 3250 },
+  });
+
+  // Admin storage-status (never exposes secret token), media list & delete, audit logs
+  const stStatus = await admin.req('/api/admin/storage-status');
+  assert.equal(stStatus.status, 200);
+  assert.ok(!JSON.stringify(stStatus.data).includes('BLOB_READ_WRITE_TOKEN'));
+  const mediaList = await admin.req('/api/admin/media');
+  assert.equal(mediaList.status, 200);
+  assert.ok(mediaList.data.assets.some((a) => a.url === okUpload.data.url));
+  const mediaDel = await admin.req('/api/admin/media', { method: 'DELETE', body: { url: okUpload.data.url } });
+  assert.equal(mediaDel.status, 200);
+
+  const auditRes = await admin.req('/api/admin/audit-logs');
+  assert.equal(auditRes.status, 200);
+  assert.ok(auditRes.data.logs.length >= 4);
+
   const shipUpd = await admin.req(`/api/admin/orders/${ordRes.data.order.id}/status`, {
     method: 'PATCH',
     body: { status: 'Shipped', courier_name: 'Delhivery', tracking_number: 'DLV123456' },
@@ -355,13 +399,28 @@ try {
   await admin.req(`/api/admin/packaging/${pkg.data.material.id}`, { method: 'DELETE' });
   await admin.req(`/api/admin/suppliers/${sup.data.supplier.id}`, { method: 'DELETE' });
 
-  console.log('8. Admin security (forced password change), upload validation, full business CRUD, reports & CSV verified.');
+  // Bearer token extraction & logout revocation
+  const bearerLogin = await fetch(`${BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'riya@example.com', password: 'Password123!' }),
+  });
+  assert.equal(bearerLogin.status, 200);
+  const bearerCookie = bearerLogin.headers.get('set-cookie')?.split(';')[0] || '';
+  const bearerTok = bearerCookie.split('=')[1] || '';
+  assert.ok(bearerTok.length > 10);
+  const meWithBearer = await fetch(`${BASE}/api/auth/me`, { headers: { Authorization: `Bearer ${bearerTok}` } });
+  assert.equal((await meWithBearer.json()).user.email, 'riya@example.com');
+  const logoutBearer = await fetch(`${BASE}/api/auth/logout`, { method: 'POST', headers: { Authorization: `Bearer ${bearerTok}` } });
+  assert.equal(logoutBearer.status, 200);
+  const meAfterLogout = await fetch(`${BASE}/api/auth/me`, { headers: { Authorization: `Bearer ${bearerTok}` } });
+  assert.equal((await meAfterLogout.json()).user, null, 'Revoked Bearer token must not authenticate');
+
+  console.log('8. Admin security, wishlist, media, audit logs, expense edit, Bearer logout, reports & CSV verified.');
   console.log('\n✅ ALL SMOKE TESTS PASSED SUCCESSFULLY!');
 } finally {
   child.kill('SIGTERM');
   await new Promise((r) => setTimeout(r, 200));
-  for (const f of [TEST_DB, `${TEST_DB}-wal`, `${TEST_DB}-shm`]) {
-    if (fs.existsSync(f)) fs.unlinkSync(f);
-  }
+  fs.rmSync(TEST_DOCDB, { recursive: true, force: true });
   fs.rmSync(TEST_UPLOADS, { recursive: true, force: true });
 }

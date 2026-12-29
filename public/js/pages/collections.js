@@ -7,10 +7,10 @@ export function renderCollectionsPage(container) {
   container.innerHTML = `
     <section class="page-hero">
       <div class="container">
-        <span class="kicker kicker--periwinkle">Editorial Lookbook</span>
-        <h1>The Five <span class="text-outline--navy">Collections</span></h1>
-        <p style="max-width:600px;margin:0;color:var(--boond-navy)">
-          Every BOOND edition has its own silhouette, colour mood, and pocket story — each packed with 50 ultra-thin paper soap sheets.
+        <span class="eyebrow"><span class="eyebrow__dot"></span> Editorial Lookbook</span>
+        <h1>The BOOND <span style="color:var(--accent)">Collections</span></h1>
+        <p class="muted" style="max-width:600px;margin:0">
+          Every BOOND edition has its own silhouette, colour mood, and pocket story — each packed with ultra-thin paper soap sheets.
         </p>
         <div class="col-jump-strip">
           ${products.filter((p) => p.is_active !== false && !p.is_archived).map((p) => `

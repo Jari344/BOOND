@@ -1,81 +1,126 @@
-/* BOOND Editorial D2C Design Tokens */
+/* ==========================================================================
+   BOOND — Premium iOS-Inspired Design Tokens
+   Deep Obsidian Black · Warm Alabaster Neutrals · Liquid Glass Surfaces
+   ========================================================================== */
 :root {
-  /* Official Redesigned BOOND Colour System */
-  --boond-lemon: #F4F29B;
-  --boond-lemon-soft: #F8F7C4;
-  --boond-cream: #FFF9E9;
-  --boond-cream-deep: #F4ECDA;
-  --boond-navy: #073B70;
-  --boond-navy-dark: #052950;
-  --boond-periwinkle: #7776D8;
-  --boond-periwinkle-dark: #5D5CC4;
-  --boond-periwinkle-soft: #ECECFD;
-  --boond-blue: #168BD2;
-  --boond-blue-dark: #0F72B1;
-  --boond-light-blue: #E7F4FC;
-  --boond-saffron: #FF851B;
-  --boond-saffron-dark: #DF6A06;
-  --boond-leaf: #2F7D20;
-  --boond-leaf-soft: #EAF5E4;
-  --boond-white: #FFFFFF;
+  color-scheme: light dark;
 
-  --boond-ink: #0C2540;
-  --boond-muted: #4D6278;
-  --boond-border: rgba(7, 59, 112, 0.14);
-  --boond-border-strong: rgba(7, 59, 112, 0.34);
-  --boond-hairline: #073B70;
+  /* Core Obsidian & Warm Neutral Surfaces */
+  --bg-obsidian: #070709;
+  --bg-obsidian-2: #0F0F13;
+  --bg-obsidian-3: #17171C;
+  --bg-obsidian-elev: #202027;
 
-  /* Semantic Status */
-  --status-success: #146E3C;
-  --status-success-bg: #E5F5EC;
-  --status-warn: #A35500;
-  --status-warn-bg: #FFF1D6;
-  --status-danger: #B42318;
-  --status-danger-bg: #FEECEA;
-  --status-info: #0E6BA8;
-  --status-info-bg: #E7F4FC;
+  --bg-warm: #F5F2EC;
+  --bg-warm-2: #FAF8F4;
+  --bg-warm-deep: #EAE5DB;
+  --bg-white: #FFFFFF;
 
-  /* Editorial Typography */
-  --font-display: 'Syne', 'Space Grotesk', system-ui, -apple-system, sans-serif;
-  --font-grotesk: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, sans-serif;
-  --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  /* Typography Ink */
+  --ink-dark: #0C0C0F;
+  --ink-secondary: #43403B;
+  --ink-muted: #6E6A63;
+  --ink-light: #F7F5F0;
+  --ink-light-muted: rgba(247, 245, 240, 0.64);
+  --ink-light-subtle: rgba(247, 245, 240, 0.42);
+
+  /* Crisp Hairlines */
+  --line-light: rgba(12, 12, 15, 0.10);
+  --line-light-strong: rgba(12, 12, 15, 0.22);
+  --line-dark: rgba(255, 255, 255, 0.11);
+  --line-dark-strong: rgba(255, 255, 255, 0.24);
+
+  /* Restrained Brand Accent (Indian Saffron-Amber) */
+  --accent: #E07A22;
+  --accent-dark: #C46414;
+  --accent-soft: rgba(224, 122, 34, 0.12);
+
+  /* Semantic Status (Muted iOS System Tones) */
+  --status-success: #1D7A46;
+  --status-success-bg: #E7F5ED;
+  --status-warn: #A15200;
+  --status-warn-bg: #FDF1E2;
+  --status-danger: #C03026;
+  --status-danger-bg: #FCECEB;
+  --status-info: #155EA8;
+  --status-info-bg: #EAF2FB;
+
+  /* Liquid Glass Materials */
+  --glass-dark-bg: rgba(14, 14, 18, 0.68);
+  --glass-dark-border: rgba(255, 255, 255, 0.14);
+  --glass-dark-specular: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  --glass-light-bg: rgba(250, 248, 244, 0.74);
+  --glass-light-border: rgba(12, 12, 15, 0.10);
+  --glass-light-specular: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --glass-blur: blur(26px) saturate(180%);
+
+  /* Legacy alias mapping so existing admin/subpage classes stay harmonized */
+  --boond-navy: var(--ink-dark);
+  --boond-navy-dark: var(--bg-obsidian);
+  --boond-cream: var(--bg-warm);
+  --boond-cream-deep: var(--bg-warm-deep);
+  --boond-lemon: #EDE8DC;
+  --boond-lemon-soft: #F3EFE7;
+  --boond-blue: #1C1C22;
+  --boond-blue-dark: #0B0B0F;
+  --boond-light-blue: #F1EEE7;
+  --boond-periwinkle: #52525B;
+  --boond-periwinkle-dark: #27272A;
+  --boond-saffron: var(--accent);
+  --boond-saffron-dark: var(--accent-dark);
+  --boond-white: var(--bg-white);
+  --boond-ink: var(--ink-dark);
+  --boond-muted: var(--ink-muted);
+  --boond-border: var(--line-light);
+  --boond-border-strong: var(--line-light-strong);
+
+  /* Apple-Inspired Typography Stack */
+  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', system-ui, sans-serif;
+  --font-grotesk: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
+  --font-body: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
   --font-hindi: 'Noto Sans Devanagari', 'Kohinoor Devanagari', sans-serif;
 
-  /* Refined Radii (editorial — crisp, not overly puffy) */
-  --radius-xs: 4px;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 18px;
+  /* Disciplined Editorial Radii (crisp, restrained — not puffy) */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
   --radius-pill: 999px;
 
-  /* Subtle tactile shadows */
-  --shadow-xs: 0 2px 6px rgba(7, 59, 112, 0.06);
-  --shadow-sm: 0 8px 22px rgba(7, 59, 112, 0.10);
-  --shadow-md: 0 18px 40px rgba(7, 59, 112, 0.14);
-  --shadow-float: 0 32px 58px rgba(7, 59, 112, 0.24);
+  /* Layered Apple Depth Shadows */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px rgba(0, 0, 0, 0.04);
+  --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.06), 0 12px 32px rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.12), 0 24px 60px rgba(0, 0, 0, 0.08);
+  --shadow-float: 0 20px 60px rgba(0, 0, 0, 0.24), 0 4px 16px rgba(0, 0, 0, 0.10);
+  --shadow-glass-dark: 0 14px 40px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --shadow-glass-light: 0 10px 32px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
 
   /* Layout */
-  --container-max: 1320px;
+  --container-max: 1280px;
   --header-height: 76px;
 
-  /* Unified Motion System */
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Motion Tokens (WWDC Fluid Interfaces & Strong Ease-Out) */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-standard: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-spring-soft: cubic-bezier(0.34, 1.28, 0.64, 1);
+  --ease-spring-soft: cubic-bezier(0.34, 1.32, 0.64, 1);
 
-  --dur-fast: 150ms;     /* 120–180ms: press, hover, micro state */
-  --dur-std: 260ms;      /* 200–350ms: tabs, menus, toggles, handoff */
-  --dur-expand: 350ms;   /* expandable search */
-  --dur-complex: 420ms;  /* 350–500ms: drawers, modals, complex flows */
+  --dur-fast: 150ms;
+  --dur-std: 240ms;
+  --dur-expand: 320ms;
+  --dur-complex: 420ms;
 
   /* Stacking Layers */
-  --z-header: 70;
+  --z-fab: 55;
+  --z-header: 80;
+  --z-sticky-pdp: 75;
   --z-progress: 95;
-  --z-menu: 115;
-  --z-drawer: 125;
-  --z-modal: 145;
-  --z-toast: 200;
+  --z-menu: 120;
+  --z-drawer: 135;
+  --z-modal: 155;
+  --z-lightbox: 175;
+  --z-toast: 210;
 }

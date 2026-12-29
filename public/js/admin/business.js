@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { escapeHtml, formatINR, formatDate, toast, openModal, closeModal } from '../utils.js';
+import { observeRollingNumbers } from '../motion.js';
 import {
   openOriginMenu,
   renderOriginDropdownButton,
@@ -28,9 +29,9 @@ export async function renderPackagingTab(host) {
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi-card kpi-card--blue"><div class="kpi-card__label">Total SKUs</div><div class="kpi-card__value">${materials.length}</div></div>
-      <div class="kpi-card ${lowCount ? 'kpi-card--warn' : ''}"><div class="kpi-card__label">Low Stock Alerts</div><div class="kpi-card__value">${lowCount}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Inventory Value</div><div class="kpi-card__value">${formatINR(totalVal)}</div></div>
+      <div class="kpi-card kpi-card--blue"><div class="kpi-card__label">Total SKUs</div><div class="kpi-card__value" data-roll-number="${materials.length}">${materials.length}</div></div>
+      <div class="kpi-card ${lowCount ? 'kpi-card--warn' : ''}"><div class="kpi-card__label">Low Stock Alerts</div><div class="kpi-card__value" data-roll-number="${lowCount}">${lowCount}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Inventory Value</div><div class="kpi-card__value" data-roll-number="${totalVal}" data-roll-format="inr">${formatINR(totalVal)}</div></div>
     </div>
 
     <div class="admin-panel">
@@ -128,6 +129,7 @@ export async function renderPackagingTab(host) {
   };
 
   host.querySelector('#btn-add-pkg').addEventListener('click', () => openPkgModal(null));
+  observeRollingNumbers(host);
   host.querySelectorAll('[data-edit-pkg]').forEach((b) =>
     b.addEventListener('click', () => openPkgModal(materials.find((x) => x.id === Number(b.dataset.editPkg))))
   );
@@ -313,9 +315,9 @@ export async function renderShippingTab(host) {
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi-card kpi-card--warn"><div class="kpi-card__label">Ready / Packing</div><div class="kpi-card__value">${readyCount}</div></div>
-      <div class="kpi-card kpi-card--blue"><div class="kpi-card__label">In Transit</div><div class="kpi-card__value">${shippedCount}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Delivered</div><div class="kpi-card__value">${deliveredCount}</div></div>
+      <div class="kpi-card kpi-card--warn"><div class="kpi-card__label">Ready / Packing</div><div class="kpi-card__value" data-roll-number="${readyCount}">${readyCount}</div></div>
+      <div class="kpi-card kpi-card--blue"><div class="kpi-card__label">In Transit</div><div class="kpi-card__value" data-roll-number="${shippedCount}">${shippedCount}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Delivered</div><div class="kpi-card__value" data-roll-number="${deliveredCount}">${deliveredCount}</div></div>
     </div>
 
     <div class="admin-panel">
@@ -346,6 +348,7 @@ export async function renderShippingTab(host) {
     </div>
   `;
 
+  observeRollingNumbers(host);
   host.querySelectorAll('[data-sh-save]').forEach((btn) =>
     btn.addEventListener('click', async () => {
       const id = btn.dataset.shSave;
@@ -541,7 +544,12 @@ export async function renderExpensesTab(host) {
                   <td>${escapeHtml(ex.vendor || '—')}</td>
                   <td>${escapeHtml(ex.payment_mode)}</td>
                   <td><strong>${formatINR(ex.amount_inr)}</strong></td>
-                  <td><button type="button" class="btn btn--danger btn--sm" data-del-exp="${ex.id}">Del</button></td>
+                  <td>
+                    <div style="display:flex;gap:0.4rem">
+                      <button type="button" class="btn btn--ghost btn--sm" data-edit-exp="${ex.id}">Edit</button>
+                      <button type="button" class="btn btn--danger btn--sm" data-del-exp="${ex.id}">Del</button>
+                    </div>
+                  </td>
                 </tr>
               `).join('')}
             </tbody>
@@ -551,28 +559,31 @@ export async function renderExpensesTab(host) {
     </div>
   `;
 
-  host.querySelector('#btn-add-exp').addEventListener('click', () => {
+  const openExpenseModal = (ex) => {
+    const isEdit = Boolean(ex);
     const today = new Date().toISOString().slice(0, 10);
+    const categories = ['Manufacturing', 'Packaging', 'Shipping', 'Marketing & Ads', 'Software / Hosting', 'Operations', 'Misc'];
+    const modes = ['UPI', 'Bank Transfer', 'Card', 'Cash'];
     openModal(
-      'Log Business Expense',
+      isEdit ? `Edit Expense — ${ex.title}` : 'Log Business Expense',
       `
         <form id="exp-form">
           <div class="form-grid">
-            <div class="field field--full"><label>Expense Title</label><input name="title" required placeholder="e.g. Printed Controller Sleeves Batch #4" /></div>
+            <div class="field field--full"><label>Expense Title</label><input name="title" required value="${escapeHtml(ex?.title || '')}" placeholder="e.g. Printed Controller Sleeves Batch #4" /></div>
             <div class="field"><label>Category</label>
               <select name="category">
-                ${['Manufacturing', 'Packaging', 'Shipping', 'Marketing & Ads', 'Software / Hosting', 'Operations', 'Misc'].map((c) => `<option>${c}</option>`).join('')}
+                ${categories.map((c) => `<option value="${escapeHtml(c)}" ${ex?.category === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
               </select>
             </div>
-            <div class="field"><label>Amount (₹)</label><input name="amount_inr" type="number" step="0.01" min="0" required /></div>
-            <div class="field"><label>Date</label><input name="incurred_on" type="date" value="${today}" required /></div>
+            <div class="field"><label>Amount (₹)</label><input name="amount_inr" type="number" step="0.01" min="0" required value="${ex?.amount_inr ?? ''}" /></div>
+            <div class="field"><label>Date</label><input name="incurred_on" type="date" value="${escapeHtml(String(ex?.incurred_on || today).slice(0, 10))}" required /></div>
             <div class="field"><label>Payment Mode</label>
-              <select name="payment_mode"><option>UPI</option><option>Bank Transfer</option><option>Card</option><option>Cash</option></select>
+              <select name="payment_mode">${modes.map((m) => `<option value="${escapeHtml(m)}" ${ex?.payment_mode === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}</select>
             </div>
-            <div class="field field--full"><label>Vendor</label><input name="vendor" placeholder="Vendor or platform name" /></div>
-            <div class="field field--full"><label>Notes</label><textarea name="notes"></textarea></div>
+            <div class="field field--full"><label>Vendor</label><input name="vendor" value="${escapeHtml(ex?.vendor || '')}" placeholder="Vendor or platform name" /></div>
+            <div class="field field--full"><label>Notes</label><textarea name="notes">${escapeHtml(ex?.notes || '')}</textarea></div>
           </div>
-          <button type="submit" class="btn btn--primary btn--block">Save Expense</button>
+          <button type="submit" class="btn btn--primary btn--block">${isEdit ? 'Save Changes' : 'Save Expense'}</button>
         </form>
       `,
       {
@@ -581,22 +592,23 @@ export async function renderExpensesTab(host) {
             e.preventDefault();
             const f = e.target;
             const submitBtn = f.querySelector('button[type="submit"]');
+            const payload = {
+              title: f.title.value.trim(),
+              category: f.category.value,
+              amount_inr: Number(f.amount_inr.value),
+              incurred_on: f.incurred_on.value,
+              payment_mode: f.payment_mode.value,
+              vendor: f.vendor.value.trim(),
+              notes: f.notes.value.trim(),
+            };
             try {
               await runButtonProgress(
                 submitBtn,
-                () => api.post('/api/admin/expenses', {
-                  title: f.title.value.trim(),
-                  category: f.category.value,
-                  amount_inr: Number(f.amount_inr.value),
-                  incurred_on: f.incurred_on.value,
-                  payment_mode: f.payment_mode.value,
-                  vendor: f.vendor.value.trim(),
-                  notes: f.notes.value.trim(),
-                }),
-                { loadingText: 'Saving...', successText: 'Recorded', errorText: 'Retry', restoreOnSuccess: false }
+                () => (isEdit ? api.put(`/api/admin/expenses/${ex.id}`, payload) : api.post('/api/admin/expenses', payload)),
+                { loadingText: 'Saving...', successText: isEdit ? 'Updated' : 'Recorded', errorText: 'Retry', restoreOnSuccess: false }
               );
               closeModal();
-              toast('Expense recorded!', 'success');
+              toast(isEdit ? 'Expense updated!' : 'Expense recorded!', 'success');
               renderExpensesTab(host);
             } catch (err) {
               toast(err.message, 'error');
@@ -605,7 +617,12 @@ export async function renderExpensesTab(host) {
         },
       }
     );
-  });
+  };
+
+  host.querySelector('#btn-add-exp').addEventListener('click', () => openExpenseModal(null));
+  host.querySelectorAll('[data-edit-exp]').forEach((b) =>
+    b.addEventListener('click', () => openExpenseModal(expenses.find((x) => x.id === Number(b.dataset.editExp))))
+  );
 
   host.querySelectorAll('[data-del-exp]').forEach((b) =>
     b.addEventListener('click', () => {
@@ -641,20 +658,20 @@ export async function renderReportsTab(host) {
     <div class="admin-topbar">
       <div>
         <h1>Business Reports &amp; Analytics</h1>
-        <p class="muted" style="margin:0;font-size:0.9rem">Live financial rollups from SQLite orders, inventory, and expenses.</p>
+        <p class="muted" style="margin:0;font-size:0.9rem">Live financial rollups from Document DB orders, inventory, and expenses.</p>
       </div>
       ${renderOriginDropdownButton({ id: 'rep-export-btn', label: 'Export CSV', ariaLabel: 'Export business reports as CSV' })}
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi-card kpi-card--blue"><div class="kpi-card__label">Gross Sales</div><div class="kpi-card__value">${formatINR(s.gross_sales)}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Net Sales</div><div class="kpi-card__value">${formatINR(s.net_sales)}</div></div>
-      <div class="kpi-card kpi-card--warn"><div class="kpi-card__label">Total Expenses</div><div class="kpi-card__value">${formatINR(s.total_expenses)}</div></div>
-      <div class="kpi-card ${s.net_profit_estimate >= 0 ? 'kpi-card--blue' : 'kpi-card--warn'}"><div class="kpi-card__label">Est. Net Profit</div><div class="kpi-card__value">${formatINR(s.net_profit_estimate)}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Avg. Order Value</div><div class="kpi-card__value">${formatINR(s.avg_order_value)}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Discounts Given</div><div class="kpi-card__value">${formatINR(s.total_discounts)}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Retail Stock Value</div><div class="kpi-card__value">${formatINR(s.inventory_retail_value)}</div></div>
-      <div class="kpi-card"><div class="kpi-card__label">Packaging Stock Value</div><div class="kpi-card__value">${formatINR(s.packaging_stock_value)}</div></div>
+      <div class="kpi-card kpi-card--blue"><div class="kpi-card__label">Gross Sales</div><div class="kpi-card__value" data-roll-number="${s.gross_sales}" data-roll-format="inr">${formatINR(s.gross_sales)}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Net Sales</div><div class="kpi-card__value" data-roll-number="${s.net_sales}" data-roll-format="inr">${formatINR(s.net_sales)}</div></div>
+      <div class="kpi-card kpi-card--warn"><div class="kpi-card__label">Total Expenses</div><div class="kpi-card__value" data-roll-number="${s.total_expenses}" data-roll-format="inr">${formatINR(s.total_expenses)}</div></div>
+      <div class="kpi-card ${s.net_profit_estimate >= 0 ? 'kpi-card--blue' : 'kpi-card--warn'}"><div class="kpi-card__label">Est. Net Profit</div><div class="kpi-card__value" data-roll-number="${s.net_profit_estimate}" data-roll-format="inr">${formatINR(s.net_profit_estimate)}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Avg. Order Value</div><div class="kpi-card__value" data-roll-number="${s.avg_order_value}" data-roll-format="inr">${formatINR(s.avg_order_value)}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Discounts Given</div><div class="kpi-card__value" data-roll-number="${s.total_discounts}" data-roll-format="inr">${formatINR(s.total_discounts)}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Retail Stock Value</div><div class="kpi-card__value" data-roll-number="${s.inventory_retail_value}" data-roll-format="inr">${formatINR(s.inventory_retail_value)}</div></div>
+      <div class="kpi-card"><div class="kpi-card__label">Packaging Stock Value</div><div class="kpi-card__value" data-roll-number="${s.packaging_stock_value}" data-roll-format="inr">${formatINR(s.packaging_stock_value)}</div></div>
     </div>
 
     <div class="admin-2col">
@@ -710,6 +727,7 @@ export async function renderReportsTab(host) {
     </div>
   `;
 
+  observeRollingNumbers(host);
   host.querySelector('#rep-export-btn')?.addEventListener('click', (e) => {
     openOriginMenu({
       trigger: e.currentTarget,

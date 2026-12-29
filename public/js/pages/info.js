@@ -11,7 +11,7 @@ export function renderStoryPage(container) {
       <div class="container">
         <span class="eyebrow eyebrow--saffron"><span class="eyebrow__dot"></span> Our Story</span>
         <h1>${escapeHtml(s.story_heading || 'Ek Chhoti Si BOOND, Ek Naya Idea.')}</h1>
-        <p class="hindi-text" style="font-size:1.35rem;font-weight:700;color:var(--boond-blue);margin:0">${escapeHtml(s.tagline_hi || 'छोटी सी बूंद, बड़ी सफ़ाई।')}</p>
+        <p class="hindi-text" style="font-size:1.35rem;font-weight:700;color:var(--accent);margin:0">${escapeHtml(s.tagline_hi || 'छोटी सी बूंद, बड़ी सफ़ाई।')}</p>
       </div>
     </section>
 
@@ -121,11 +121,11 @@ export function renderContactPage(container) {
         <div style="display:flex;flex-direction:column;gap:1.1rem">
           <div class="card">
             <h3>Reach Our Team</h3>
-            <p><strong>Email:</strong> <a href="mailto:${escapeHtml(s.contact_email)}" style="color:var(--boond-blue)">${escapeHtml(s.contact_email || 'hello@boond.in')}</a></p>
+            <p><strong>Email:</strong> <a href="mailto:${escapeHtml(s.contact_email)}" style="color:var(--accent-dark);font-weight:600">${escapeHtml(s.contact_email || 'hello@boond.in')}</a></p>
             ${s.contact_phone ? `<p><strong>Phone:</strong> ${escapeHtml(s.contact_phone)}</p>` : ''}
             ${s.business_address ? `<p style="margin-bottom:0"><strong>Location:</strong> ${escapeHtml(s.business_address)}</p>` : ''}
           </div>
-          <div class="card" style="background:var(--boond-light-blue)">
+          <div class="card" style="background:var(--bg-warm-2)">
             <h3>Quick WhatsApp Support</h3>
             <p class="muted" style="font-size:0.92rem">Prefer chatting directly? Tap below to message our support desk on WhatsApp.</p>
             <a class="btn btn--blue" href="https://wa.me/${escapeHtml(waNum)}" target="_blank" rel="noopener noreferrer">Chat on WhatsApp</a>

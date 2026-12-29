@@ -1,7 +1,14 @@
 import { api } from './api.js';
-import { state, bootstrapStore, subscribe, notify, getCartCount, addToCart } from './store.js';
+import { state, bootstrapStore, subscribe, notify, getCartCount, addToCart, toggleWishlist } from './store.js';
 import { escapeHtml, toast, tryCloseModal, prefersReducedMotion } from './utils.js';
 import { initParallaxAndReveals, refreshReveals } from './parallax.js';
+import {
+  bindHorizontalDismissDrag,
+  captureSharedProductOrigin,
+  runPageTransition,
+  bindSmoothAccordions,
+  observeRollingNumbers,
+} from './motion.js';
 import {
   initSearchExpand,
   initPillTabs,
@@ -41,8 +48,10 @@ function updateChromeFromState() {
     if (s.promo_bar_text) {
       promoText.textContent = s.promo_bar_text;
       promoBar.hidden = false;
+      document.body.classList.add('has-promo-bar');
     } else {
       promoBar.hidden = true;
+      document.body.classList.remove('has-promo-bar');
     }
   }
   // Account menu trigger label
@@ -54,13 +63,27 @@ function updateChromeFromState() {
       accLabel.textContent = 'Account';
     }
   }
-  // Cart badge
+  // Cart & wishlist badges
   const badge = document.getElementById('cart-badge');
   const count = getCartCount();
   if (badge) {
     badge.textContent = String(count);
     badge.hidden = count <= 0;
   }
+  const wishBadge = document.getElementById('wishlist-badge');
+  const wCount = state.wishlistIds.length;
+  if (wishBadge) {
+    wishBadge.textContent = String(wCount);
+    wishBadge.hidden = wCount <= 0;
+  }
+  // Sync visible wishlist button states
+  document.querySelectorAll('[data-wish-toggle]').forEach((btn) => {
+    const pid = Number(btn.dataset.wishToggle);
+    const saved = state.wishlistIds.includes(pid);
+    btn.classList.toggle('is-saved', saved);
+    btn.setAttribute('aria-pressed', saved ? 'true' : 'false');
+  });
+
   // Footer dynamic info
   const yearEl = document.getElementById('footer-year');
   if (yearEl) yearEl.textContent = String(new Date().getFullYear());
@@ -103,68 +126,82 @@ async function renderRoute() {
 
   document.body.classList.toggle('is-admin', pathname.startsWith('/admin'));
   updateActiveNav(pathname);
-  window.scrollTo({ top: 0, behavior: 'instant' });
 
-  if (pathname.startsWith('/admin')) {
-    document.title = 'Admin Dashboard | BOOND';
-    await renderAdminPage(appEl, navigate);
-    hydrateProgressiveImages(appEl);
-    return;
-  }
+  // Remove any leftover PDP sticky bar on route change
+  document.querySelectorAll('.pdp-sticky-bar').forEach((el) => el.remove());
 
-  if (pathname === '/' || pathname === '') {
-    document.title = `${state.settings?.store_name || 'BOOND'} — The Future of Clean Is Here`;
-    renderHomePage(appEl);
-  } else if (pathname === '/shop') {
-    document.title = 'Shop All Editions | BOOND';
-    renderShopPage(appEl, query);
-  } else if (pathname === '/collections') {
-    document.title = 'Collections Lookbook | BOOND';
-    renderCollectionsPage(appEl);
-  } else if (pathname.startsWith('/products/')) {
-    const slug = decodeURIComponent(pathname.slice('/products/'.length).split('/')[0]);
-    await renderProductDetailPage(appEl, slug, navigate);
-  } else if (pathname === '/story') {
-    document.title = 'Our Story | BOOND';
-    renderStoryPage(appEl);
-  } else if (pathname === '/why-boond') {
-    document.title = 'Why BOOND? | BOOND';
-    renderWhyPage(appEl);
-  } else if (pathname === '/contact') {
-    document.title = 'Contact Us | BOOND';
-    renderContactPage(appEl);
-  } else if (pathname.startsWith('/policies/')) {
-    const slug = pathname.slice('/policies/'.length).split('/')[0];
-    document.title = 'Store Policy | BOOND';
-    renderPolicyPage(appEl, slug);
-  } else if (pathname === '/cart') {
-    document.title = 'Your Cart | BOOND';
-    await renderCartPage(appEl);
-  } else if (pathname === '/checkout') {
-    document.title = 'Checkout | BOOND';
-    await renderCheckoutPage(appEl, navigate);
-  } else if (pathname === '/track') {
-    document.title = 'Track Order | BOOND';
-    renderTrackPage(appEl, query);
-  } else if (pathname === '/account') {
-    document.title = 'My Account | BOOND';
-    await renderAccountPage(appEl, navigate, query);
-  } else {
-    appEl.innerHTML = `
-      <section class="section">
-        <div class="container">
-          <div class="empty-state-box">
-            <h1>Page Not Found</h1>
-            <p class="muted">We couldn't find that page. Let's get you back to fresh pocket soaps!</p>
-            <a href="/" data-link class="btn btn--primary">Back to Home</a>
+  const performRender = async () => {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+
+    if (pathname.startsWith('/admin')) {
+      document.title = 'Admin Dashboard | BOOND';
+      await renderAdminPage(appEl, navigate);
+      hydrateProgressiveImages(appEl);
+      observeRollingNumbers(appEl);
+      return;
+    }
+
+    if (pathname === '/' || pathname === '') {
+      document.title = `${state.settings?.store_name || 'BOOND'} — The Future of Clean Is Here`;
+      renderHomePage(appEl);
+    } else if (pathname === '/shop') {
+      document.title = 'Shop All Editions | BOOND';
+      renderShopPage(appEl, query);
+    } else if (pathname === '/collections') {
+      document.title = 'Collections Lookbook | BOOND';
+      renderCollectionsPage(appEl);
+    } else if (pathname.startsWith('/products/')) {
+      const slug = decodeURIComponent(pathname.slice('/products/'.length).split('/')[0]);
+      await renderProductDetailPage(appEl, slug, navigate);
+    } else if (pathname === '/story') {
+      document.title = 'Our Story | BOOND';
+      renderStoryPage(appEl);
+    } else if (pathname === '/why-boond') {
+      document.title = 'Why BOOND? | BOOND';
+      renderWhyPage(appEl);
+    } else if (pathname === '/contact') {
+      document.title = 'Contact Us | BOOND';
+      renderContactPage(appEl);
+    } else if (pathname.startsWith('/policies/')) {
+      const slug = pathname.slice('/policies/'.length).split('/')[0];
+      document.title = 'Store Policy | BOOND';
+      renderPolicyPage(appEl, slug);
+    } else if (pathname === '/cart') {
+      document.title = 'Your Bag | BOOND';
+      await renderCartPage(appEl);
+    } else if (pathname === '/checkout') {
+      document.title = 'Checkout | BOOND';
+      await renderCheckoutPage(appEl, navigate);
+    } else if (pathname === '/track') {
+      document.title = 'Track Order | BOOND';
+      renderTrackPage(appEl, query);
+    } else if (pathname === '/account') {
+      document.title = 'My Account | BOOND';
+      await renderAccountPage(appEl, navigate, query);
+    } else {
+      appEl.innerHTML = `
+        <section class="section">
+          <div class="container">
+            <div class="empty-state-box">
+              <h1>Page Not Found</h1>
+              <p class="muted">We couldn't find that page. Let's get you back to fresh pocket soaps.</p>
+              <a href="/" data-link class="btn btn--primary">Back to Home</a>
+            </div>
           </div>
-        </div>
-      </section>
-    `;
-  }
+        </section>
+      `;
+    }
 
-  hydrateProgressiveImages(appEl);
-  refreshReveals();
+    hydrateProgressiveImages(appEl);
+    bindSmoothAccordions(appEl);
+    refreshReveals();
+  };
+
+  if (pathname.startsWith('/admin') || pathname.startsWith('/products/')) {
+    await performRender();
+  } else {
+    await runPageTransition(performRender);
+  }
 }
 
 export function navigate(to) {
@@ -176,7 +213,7 @@ export function navigate(to) {
   renderRoute();
 }
 
-function createDrawerController(drawerEl) {
+function createDrawerController(drawerEl, { toggleBtn = null } = {}) {
   if (!drawerEl) return { open: () => {}, close: () => {}, isOpen: () => false };
   let hideTimer = null;
   let lastTrigger = null;
@@ -187,6 +224,10 @@ function createDrawerController(drawerEl) {
     window.clearTimeout(hideTimer);
     lastTrigger = triggerEl;
     drawerEl.hidden = false;
+    if (toggleBtn) {
+      toggleBtn.classList.add('is-open');
+      toggleBtn.setAttribute('aria-expanded', 'true');
+    }
     window.requestAnimationFrame(() => {
       drawerEl.classList.add('is-open');
       const closeBtn = drawerEl.querySelector('.icon-btn');
@@ -199,6 +240,10 @@ function createDrawerController(drawerEl) {
   const close = ({ restoreFocus = false } = {}) => {
     if (drawerEl.hidden && !drawerEl.classList.contains('is-open')) return;
     drawerEl.classList.remove('is-open');
+    if (toggleBtn) {
+      toggleBtn.classList.remove('is-open');
+      toggleBtn.setAttribute('aria-expanded', 'false');
+    }
     window.clearTimeout(hideTimer);
     const delay = prefersReducedMotion() ? 160 : 420;
     hideTimer = window.setTimeout(() => {
@@ -213,28 +258,36 @@ function createDrawerController(drawerEl) {
 }
 
 function bindGlobalEvents() {
-  const mobileDrawer = createDrawerController(document.getElementById('mobile-drawer'));
+  const burgerBtn = document.getElementById('mobile-menu-open');
+  const mobileDrawer = createDrawerController(document.getElementById('mobile-drawer'), { toggleBtn: burgerBtn });
   const cartDrawer = createDrawerController(document.getElementById('cart-drawer'));
 
-  // 1. Expandable Inline Header Search
+  // Enable 1:1 Pointer Events Drag-to-Dismiss on Cart Drawer
+  bindHorizontalDismissDrag(document.getElementById('cart-drawer-panel'), {
+    direction: 'right',
+    onDismiss: () => cartDrawer.close({ restoreFocus: false }),
+  });
+
+  // Expandable Inline Liquid Glass Search
   searchController = initSearchExpand({
     getProducts: () => state.products,
     onNavigate: navigate,
   });
 
-  // 3. Sliding Pill Glide on Primary Header Navigation
+  // Sliding Pill Glide on Primary Nav
   navLinksEl = document.querySelector('.nav-links');
   if (navLinksEl) {
     initPillTabs(navLinksEl, { itemSelector: '.nav-link', activeClass: 'is-active' });
   }
 
-  // 5. Origin-Aware Account Dropdown Menu
+  // Origin-Aware Account Dropdown Menu
   const accountBtn = document.getElementById('account-nav-btn');
   accountBtn?.addEventListener('click', () => {
     searchController?.close?.({ restoreFocus: false });
     if (state.user) {
       const items = [
         { label: 'My Account & Orders', href: '/account', spa: true },
+        { label: `Saved Wishlist (${state.wishlistIds.length})`, href: '/account?tab=wishlist', spa: true },
         { label: 'Track Order', href: '/track', spa: true },
       ];
       if (state.user.role === 'admin') {
@@ -245,11 +298,7 @@ function bindGlobalEvents() {
         label: 'Sign Out',
         danger: true,
         onSelect: async () => {
-          try {
-            await api.post('/api/auth/logout');
-          } catch {
-            // Clear local session regardless
-          }
+          try { await api.post('/api/auth/logout'); } catch { /* ignore */ }
           state.user = null;
           notify();
           toast('Signed out successfully.', 'info');
@@ -271,6 +320,7 @@ function bindGlobalEvents() {
         items: [
           { label: 'Sign In', href: '/account?mode=login', spa: true },
           { label: 'Create Account', href: '/account?mode=register', spa: true },
+          { label: `Wishlist (${state.wishlistIds.length})`, href: '/account?tab=wishlist', spa: true },
           { type: 'separator' },
           { label: 'Track an Order', href: '/track', spa: true },
           { label: 'Admin Console', href: '/admin', spa: true },
@@ -279,20 +329,32 @@ function bindGlobalEvents() {
     }
   });
 
-  // SPA link delegation
+  // Global delegation: SPA links + shared-element origin + add-to-cart + wishlist toggle
   document.addEventListener('click', (e) => {
+    const wishBtn = e.target.closest('[data-wish-toggle]');
+    if (wishBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleWishlist(Number(wishBtn.dataset.wishToggle), wishBtn);
+      return;
+    }
+
     const link = e.target.closest('a[data-link]');
     if (link && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      const href = link.getAttribute('href') || '/';
+      if (href.startsWith('/products/')) {
+        const slug = decodeURIComponent(href.slice('/products/'.length).split(/[/?#]/)[0]);
+        captureSharedProductOrigin(link.closest('.product-card, .col-band__visual') || link, slug);
+      }
       e.preventDefault();
       mobileDrawer.close({ restoreFocus: false });
       if (link.hasAttribute('data-close-cart')) cartDrawer.close({ restoreFocus: false });
       searchController?.close?.({ restoreFocus: false });
       closeAllOriginMenus({ restoreFocus: false });
-      navigate(link.getAttribute('href'));
+      navigate(href);
       return;
     }
 
-    // 6. Button-to-Progress Add to Cart (strict real state — no fake delays)
     const addBtn = e.target.closest('[data-add-to-cart]');
     if (addBtn && !addBtn.disabled) {
       const pid = Number(addBtn.dataset.addToCart);
@@ -315,15 +377,18 @@ function bindGlobalEvents() {
 
   window.addEventListener('popstate', renderRoute);
 
-  // Promo close
   document.getElementById('promo-bar-close')?.addEventListener('click', () => {
     document.getElementById('promo-bar').hidden = true;
+    document.body.classList.remove('has-promo-bar');
     sessionStorage.setItem('boond_promo_dismissed', '1');
   });
 
-  // Mobile drawer
+  // Mobile drawer toggle (morphing icon!)
   const mobileDrawerEl = document.getElementById('mobile-drawer');
-  document.getElementById('mobile-menu-open')?.addEventListener('click', (e) => mobileDrawer.open(e.currentTarget));
+  burgerBtn?.addEventListener('click', (e) => {
+    if (mobileDrawer.isOpen()) mobileDrawer.close({ restoreFocus: true });
+    else mobileDrawer.open(e.currentTarget);
+  });
   document.getElementById('mobile-menu-close')?.addEventListener('click', () => mobileDrawer.close({ restoreFocus: true }));
   mobileDrawerEl?.addEventListener('click', (e) => { if (e.target === mobileDrawerEl) mobileDrawer.close({ restoreFocus: true }); });
 
@@ -335,7 +400,7 @@ function bindGlobalEvents() {
   cartDrawerEl?.addEventListener('click', (e) => { if (e.target === cartDrawerEl) cartDrawer.close({ restoreFocus: true }); });
   window.addEventListener('boond:open-cart', () => openCart(document.getElementById('cart-open')));
 
-  // Newsletter form with Button-to-Progress
+  // Newsletter form
   document.getElementById('newsletter-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -357,13 +422,15 @@ function bindGlobalEvents() {
     }
   });
 
-  // Escape closes top-most overlay in clean priority order
+  // Escape closes top-most overlay cleanly
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (searchController?.isOpen?.()) {
       searchController.close({ restoreFocus: true });
       return;
     }
+    const lb = document.getElementById('lightbox-root');
+    if (lb && !lb.hidden) return;
     const modalRoot = document.getElementById('modal-root');
     if (modalRoot && !modalRoot.hidden) {
       tryCloseModal();

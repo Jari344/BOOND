@@ -113,7 +113,7 @@ export async function renderProductsTab(host) {
                       </div>
                       <div>
                         <strong>${escapeHtml(p.name)}</strong>
-                        ${p.tagline ? `<div style="font-size:0.76rem;color:var(--boond-blue);font-weight:600">${escapeHtml(p.tagline)}</div>` : ''}
+                        ${p.tagline ? `<div style="font-size:0.76rem;color:var(--accent-dark);font-weight:600">${escapeHtml(p.tagline)}</div>` : ''}
                         <div class="muted" style="font-size:0.75rem">${escapeHtml(p.shape_style || '—')} • ${p.sheet_count} sheets${p.order_count > 0 ? ` • ${p.order_count} order item(s)` : ''}</div>
                       </div>
                     </div>
@@ -302,6 +302,8 @@ function openProductModal(product, categories, onSaved) {
   let activePane = 'basic';
   let dirty = false;
   let saving = false;
+  let modalRootRef = null;
+  let allowDiscardOnce = false;
 
   // Working state for gallery, primary image, cutout, specs, variants
   const initGallery = Array.isArray(product?.gallery) && product.gallery.length
@@ -441,21 +443,31 @@ function openProductModal(product, categories, onSaved) {
 
         <!-- PANE 3: MULTI-IMAGE GALLERY & CUTOUT -->
         <div class="pm-pane" data-pm-pane="images">
-          <div style="display:flex;flex-wrap:wrap;gap:0.6rem;align-items:center;margin-bottom:0.75rem">
+          <div style="display:flex;flex-wrap:wrap;gap:0.6rem;align-items:center;margin-bottom:0.6rem">
             <label class="btn btn--primary btn--sm" style="cursor:pointer">
               + Upload Images (Multi)
               <input type="file" id="pm-multi-upload" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
             </label>
-            <div style="display:flex;gap:0.4rem;flex:1;min-width:220px">
-              <input type="text" id="pm-add-img-url" placeholder="Or paste image URL / /assets/..." style="flex:1;padding:0.45rem 0.7rem;border:1.5px solid var(--boond-border-strong)" />
+            <button type="button" class="btn btn--ghost btn--sm" id="pm-open-media-picker">Media Library</button>
+            <div style="display:flex;gap:0.4rem;flex:1;min-width:210px">
+              <input type="text" id="pm-add-img-url" placeholder="Or paste image URL / /assets/..." style="flex:1;padding:0.45rem 0.7rem;border:1px solid var(--line-light-strong)" />
               <button type="button" class="btn btn--ghost btn--sm" id="pm-add-url-btn">Add URL</button>
             </div>
           </div>
+          <div class="upload-progress" id="pm-upload-progress" style="display:none;margin-bottom:0.6rem">
+            <div class="upload-progress__row">
+              <span id="pm-up-label">Uploading...</span>
+              <strong id="pm-up-pct">0%</strong>
+            </div>
+            <div class="upload-progress__track"><div class="upload-progress__fill" id="pm-up-fill"></div></div>
+          </div>
+          <div id="pm-media-picker" style="display:none;padding:0.75rem;margin-bottom:0.7rem;border:1px solid var(--line-light-strong);border-radius:12px;background:var(--bg-warm-2)"></div>
+          <p class="muted" style="font-size:0.76rem;margin:0 0 0.45rem">Drag cards or use ← / → arrows to reorder gallery images. Position #1 is the primary card image.</p>
           <span class="pm-error" id="pm-img-err"></span>
           <div id="pm-gallery-grid" class="pm-gallery-grid"></div>
 
-          <div style="border-top:1px solid var(--boond-border);padding-top:0.9rem;margin-top:0.6rem">
-            <label style="font-size:0.8rem;font-weight:700;text-transform:uppercase;color:var(--boond-navy);display:block;margin-bottom:0.45rem">
+          <div style="border-top:1px solid var(--line-light);padding-top:0.9rem;margin-top:0.6rem">
+            <label style="font-size:0.78rem;font-weight:700;text-transform:uppercase;color:var(--ink-dark);display:block;margin-bottom:0.45rem">
               Editorial Cutout PNG (Optional — transparent product cutout for Hero &amp; Collections)
             </label>
             <div class="upload-zone">
@@ -524,7 +536,7 @@ function openProductModal(product, categories, onSaved) {
 
           <div style="margin:0.8rem 0 1.2rem">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem">
-              <strong style="font-size:0.82rem;text-transform:uppercase;color:var(--boond-navy)">Product Specifications</strong>
+              <strong style="font-size:0.78rem;text-transform:uppercase;color:var(--ink-dark)">Product Specifications</strong>
               <button type="button" class="btn btn--ghost btn--sm" id="pm-add-spec">+ Add Spec</button>
             </div>
             <div id="pm-specs-list"></div>
@@ -532,7 +544,7 @@ function openProductModal(product, categories, onSaved) {
 
           <div>
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem">
-              <strong style="font-size:0.82rem;text-transform:uppercase;color:var(--boond-navy)">Pack Variants (Label &amp; ₹ Price)</strong>
+              <strong style="font-size:0.78rem;text-transform:uppercase;color:var(--ink-dark)">Pack Variants (Label &amp; ₹ Price)</strong>
               <button type="button" class="btn btn--ghost btn--sm" id="pm-add-var">+ Add Variant</button>
             </div>
             <div id="pm-vars-list"></div>
@@ -555,6 +567,13 @@ function openProductModal(product, categories, onSaved) {
 
         <div class="pm-footer">
           <span id="pm-dirty-flag" class="pm-dirty-flag" hidden>● Unsaved changes</span>
+          <div id="pm-discard-bar" style="display:none;width:100%;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.65rem;padding:0.65rem 0.85rem;border-radius:10px;background:var(--status-warn-bg);border:1px solid rgba(196,101,20,0.3);font-size:0.83rem">
+            <strong>Discard unsaved changes and close?</strong>
+            <div style="display:flex;gap:0.5rem">
+              <button type="button" class="btn btn--ghost btn--sm" id="pm-keep-editing">Keep Editing</button>
+              <button type="button" class="btn btn--danger btn--sm" id="pm-confirm-discard">Discard Changes</button>
+            </div>
+          </div>
           <div style="display:flex;gap:0.65rem;margin-left:auto">
             <button type="button" class="btn btn--ghost" id="pm-cancel-btn">Cancel</button>
             <button type="submit" class="btn btn--primary" id="pm-save-btn">
@@ -568,14 +587,33 @@ function openProductModal(product, categories, onSaved) {
       wide: true,
       onBeforeClose: () => {
         if (saving) return false;
-        if (dirty && !confirm('You have unsaved changes. Discard them and close?')) return false;
+        if (dirty && !allowDiscardOnce) {
+          const bar = modalRootRef?.querySelector('#pm-discard-bar');
+          if (bar) {
+            bar.style.display = 'flex';
+            bar.scrollIntoView({ block: 'nearest' });
+          }
+          return false;
+        }
+        allowDiscardOnce = false;
         return true;
       },
       onMount: (root) => {
+        modalRootRef = root;
         const form = root.querySelector('#prod-modal-form');
         const alertBox = root.querySelector('#pm-form-alert');
         const saveBtn = root.querySelector('#pm-save-btn');
         const pmTabsEl = root.querySelector('.pm-tabs');
+
+        root.querySelector('#pm-keep-editing')?.addEventListener('click', () => {
+          const bar = root.querySelector('#pm-discard-bar');
+          if (bar) bar.style.display = 'none';
+        });
+        root.querySelector('#pm-confirm-discard')?.addEventListener('click', () => {
+          allowDiscardOnce = true;
+          dirty = false;
+          closeModal();
+        });
 
         bindToggleSwitches(root);
         initPillTabs(pmTabsEl, { itemSelector: '.pm-tab', activeClass: 'is-active', keyboardNav: true });
@@ -661,7 +699,31 @@ function openProductModal(product, categories, onSaved) {
         root.querySelector('#pm-seo-desc').addEventListener('input', updateSeoCounts);
         updateSeoCounts();
 
-        // Gallery manager renderer
+        // Gallery manager renderer (drag-and-drop + arrow buttons + XHR progress)
+        const upProg = root.querySelector('#pm-upload-progress');
+        const upLabel = root.querySelector('#pm-up-label');
+        const upPct = root.querySelector('#pm-up-pct');
+        const upFill = root.querySelector('#pm-up-fill');
+        const showUpProgress = (label, pct) => {
+          if (!upProg) return;
+          upProg.style.display = 'flex';
+          if (upLabel) upLabel.textContent = label;
+          if (upPct) upPct.textContent = `${pct}%`;
+          if (upFill) upFill.style.transform = `scaleX(${Math.max(0, Math.min(100, pct)) / 100})`;
+        };
+        const hideUpProgress = () => {
+          window.setTimeout(() => { if (upProg) upProg.style.display = 'none'; }, 500);
+        };
+
+        const moveGalleryItem = (fromIdx, toIdx) => {
+          if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= gallery.length || toIdx >= gallery.length) return;
+          const [moved] = gallery.splice(fromIdx, 1);
+          gallery.splice(toIdx, 0, moved);
+          primaryUrl = gallery[0] || '';
+          markDirty(root);
+          renderGallery();
+        };
+
         const updateImagesTabLabel = () => {
           const tab = root.querySelector('[data-pm-tab="images"]');
           if (tab) {
@@ -669,6 +731,8 @@ function openProductModal(product, categories, onSaved) {
             updatePillTabs(pmTabsEl, { scrollIntoView: false });
           }
         };
+
+        let dragFromIdx = -1;
         const renderGallery = () => {
           updateImagesTabLabel();
           const grid = root.querySelector('#pm-gallery-grid');
@@ -676,15 +740,19 @@ function openProductModal(product, categories, onSaved) {
             grid.innerHTML = '<p class="muted" style="grid-column:1/-1;margin:0">No images added yet. Upload one or more images above.</p>';
             return;
           }
+          primaryUrl = gallery[0] || '';
           grid.innerHTML = gallery.map((url, idx) => {
-            const isPrimary = url === primaryUrl;
+            const isPrimary = idx === 0;
             return `
-              <div class="pm-img-card ${isPrimary ? 'is-primary' : ''}">
+              <div class="pm-img-card ${isPrimary ? 'is-primary' : ''}" draggable="true" data-img-idx="${idx}">
                 <div class="pm-img-card__thumb">
                   <img src="${escapeHtml(url)}" alt="Product preview ${idx + 1}" />
                   ${isPrimary ? '<span class="pm-img-card__tag">Primary</span>' : ''}
+                  <span class="pm-img-card__order">#${idx + 1}</span>
                 </div>
                 <div class="pm-img-card__actions">
+                  <button type="button" data-img-left="${idx}" aria-label="Move image left" ${idx === 0 ? 'disabled' : ''}>←</button>
+                  <button type="button" data-img-right="${idx}" aria-label="Move image right" ${idx === gallery.length - 1 ? 'disabled' : ''}>→</button>
                   <button type="button" data-img-primary="${idx}" ${isPrimary ? 'disabled' : ''}>${isPrimary ? '★ Main' : 'Set Main'}</button>
                   <label>
                     Replace
@@ -696,17 +764,46 @@ function openProductModal(product, categories, onSaved) {
             `;
           }).join('');
 
+          grid.querySelectorAll('.pm-img-card').forEach((card) => {
+            const idx = Number(card.dataset.imgIdx);
+            card.addEventListener('dragstart', (e) => {
+              dragFromIdx = idx;
+              card.classList.add('is-dragging');
+              if (e.dataTransfer) {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', String(idx));
+              }
+            });
+            card.addEventListener('dragend', () => {
+              dragFromIdx = -1;
+              grid.querySelectorAll('.pm-img-card').forEach((c) => c.classList.remove('is-dragging', 'is-drag-over'));
+            });
+            card.addEventListener('dragover', (e) => {
+              e.preventDefault();
+              if (dragFromIdx !== -1 && dragFromIdx !== idx) card.classList.add('is-drag-over');
+            });
+            card.addEventListener('dragleave', () => card.classList.remove('is-drag-over'));
+            card.addEventListener('drop', (e) => {
+              e.preventDefault();
+              card.classList.remove('is-drag-over');
+              const from = dragFromIdx !== -1 ? dragFromIdx : Number(e.dataTransfer?.getData('text/plain'));
+              if (Number.isInteger(from) && from !== idx) moveGalleryItem(from, idx);
+            });
+          });
+
+          grid.querySelectorAll('[data-img-left]').forEach((b) =>
+            b.addEventListener('click', () => moveGalleryItem(Number(b.dataset.imgLeft), Number(b.dataset.imgLeft) - 1))
+          );
+          grid.querySelectorAll('[data-img-right]').forEach((b) =>
+            b.addEventListener('click', () => moveGalleryItem(Number(b.dataset.imgRight), Number(b.dataset.imgRight) + 1))
+          );
           grid.querySelectorAll('[data-img-primary]').forEach((b) =>
-            b.addEventListener('click', () => {
-              primaryUrl = gallery[Number(b.dataset.imgPrimary)];
-              markDirty(root);
-              renderGallery();
-            })
+            b.addEventListener('click', () => moveGalleryItem(Number(b.dataset.imgPrimary), 0))
           );
           grid.querySelectorAll('[data-img-remove]').forEach((b) =>
             b.addEventListener('click', () => {
-              const removed = gallery.splice(Number(b.dataset.imgRemove), 1)[0];
-              if (primaryUrl === removed) primaryUrl = gallery[0] || '';
+              gallery.splice(Number(b.dataset.imgRemove), 1);
+              primaryUrl = gallery[0] || '';
               markDirty(root);
               renderGallery();
             })
@@ -717,19 +814,23 @@ function openProductModal(product, categories, onSaved) {
               if (!file) return;
               const idx = Number(inp.dataset.imgReplace);
               const errEl = root.querySelector('#pm-img-err');
-              errEl.textContent = 'Uploading replacement image...';
+              errEl.textContent = '';
               try {
-                const up = await api.uploadImage(file);
                 const old = gallery[idx];
+                const up = await api.replaceImage(file, old, {
+                  folder: 'products',
+                  onProgress: (pct) => showUpProgress(`Replacing image #${idx + 1}: ${file.name}`, pct),
+                });
                 gallery[idx] = up.url;
-                if (primaryUrl === old) primaryUrl = up.url;
-                errEl.textContent = '';
+                primaryUrl = gallery[0] || '';
                 markDirty(root);
                 renderGallery();
                 toast('Image replaced! Click Save Changes to persist.', 'success');
               } catch (err) {
                 errEl.textContent = err.message;
                 toast(err.message, 'error');
+              } finally {
+                hideUpProgress();
               }
             })
           );
@@ -740,22 +841,76 @@ function openProductModal(product, categories, onSaved) {
           const files = [...(e.target.files || [])];
           if (!files.length) return;
           const errEl = root.querySelector('#pm-img-err');
-          errEl.textContent = `Uploading ${files.length} image(s)...`;
+          errEl.textContent = '';
           try {
-            for (const f of files) {
-              const up = await api.uploadImage(f);
+            for (let i = 0; i < files.length; i++) {
+              const f = files[i];
+              const up = await api.uploadImage(f, {
+                folder: 'products',
+                onProgress: (pct) => showUpProgress(`Uploading ${i + 1}/${files.length}: ${f.name}`, pct),
+              });
               gallery.push(up.url);
               if (!primaryUrl) primaryUrl = up.url;
             }
-            errEl.textContent = '';
             markDirty(root);
             renderGallery();
             toast(`Uploaded ${files.length} image(s)! Click Save Changes to persist.`, 'success');
           } catch (err) {
             errEl.textContent = err.message;
             toast(err.message, 'error');
+          } finally {
+            hideUpProgress();
           }
           e.target.value = '';
+        });
+
+        root.querySelector('#pm-open-media-picker')?.addEventListener('click', async () => {
+          const picker = root.querySelector('#pm-media-picker');
+          if (!picker) return;
+          if (picker.style.display === 'block') {
+            picker.style.display = 'none';
+            return;
+          }
+          picker.style.display = 'block';
+          picker.innerHTML = '<p class="muted" style="margin:0;font-size:0.8rem">Loading Media Library...</p>';
+          try {
+            const res = await api.get('/api/admin/media');
+            const assets = res.assets || [];
+            if (!assets.length) {
+              picker.innerHTML = '<p class="muted" style="margin:0;font-size:0.8rem">No uploaded media assets yet.</p>';
+              return;
+            }
+            picker.innerHTML = `
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem">
+                <strong style="font-size:0.78rem">Select uploaded image to add</strong>
+                <button type="button" class="btn btn--ghost btn--sm" id="pm-close-picker">Close</button>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:0.45rem;max-height:190px;overflow-y:auto">
+                ${assets.map((a) => `
+                  <button type="button" data-pick-media="${escapeHtml(a.url)}" style="padding:0;border:1px solid var(--line-light-strong);border-radius:8px;overflow:hidden;aspect-ratio:1/1;background:#fff;cursor:pointer" title="${escapeHtml(a.original_name || a.url)}">
+                    <img src="${escapeHtml(a.url)}" alt="${escapeHtml(a.original_name || 'Media')}" style="width:100%;height:100%;object-fit:cover" />
+                  </button>
+                `).join('')}
+              </div>
+            `;
+            picker.querySelector('#pm-close-picker')?.addEventListener('click', () => { picker.style.display = 'none'; });
+            picker.querySelectorAll('[data-pick-media]').forEach((btn) =>
+              btn.addEventListener('click', () => {
+                const url = btn.dataset.pickMedia;
+                if (!gallery.includes(url)) {
+                  gallery.push(url);
+                  if (!primaryUrl) primaryUrl = url;
+                  markDirty(root);
+                  renderGallery();
+                  toast('Image added from Media Library.', 'success');
+                } else {
+                  toast('Image is already in this product gallery.', 'info');
+                }
+              })
+            );
+          } catch (err) {
+            picker.innerHTML = `<p style="color:var(--status-danger);margin:0;font-size:0.8rem">${escapeHtml(err.message)}</p>`;
+          }
         });
 
         root.querySelector('#pm-add-url-btn').addEventListener('click', () => {
@@ -785,7 +940,10 @@ function openProductModal(product, categories, onSaved) {
           const file = e.target.files?.[0];
           if (!file) return;
           try {
-            const up = await api.uploadImage(file);
+            const up = await api.uploadImage(file, {
+              folder: 'products',
+              onProgress: (pct) => showUpProgress(`Uploading cutout: ${file.name}`, pct),
+            });
             cutoutUrl = up.url;
             cutoutInput.value = up.url;
             cutoutPrev.src = up.url;
@@ -793,6 +951,8 @@ function openProductModal(product, categories, onSaved) {
             toast('Cutout uploaded! Click Save Changes to persist.', 'success');
           } catch (err) {
             toast(err.message, 'error');
+          } finally {
+            hideUpProgress();
           }
         });
         root.querySelector('#pm-cutout-clear').addEventListener('click', () => {

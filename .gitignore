@@ -3,15 +3,18 @@
 .env.local
 .env.*.local
 
-# Database & Runtime Data
+# Database, Backups & Runtime Data
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/docdb/
+data/backups/
 data/uploads/*
 !data/uploads/.gitkeep
 
-# Generated Admin Bootstrap Notice
+# Generated Admin Bootstrap Notice & Build Output
 data/.admin-bootstrap.txt
+dist/
 
 # Node & OS
 node_modules/

@@ -89,10 +89,10 @@ export function initSearchExpand({ getProducts, onNavigate }) {
           <img src="${escapeHtml(p.image_url)}" alt="${escapeHtml(p.name)}" loading="lazy" />
         </div>
         <div style="flex:1;min-width:0">
-          <strong style="color:var(--boond-navy);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(p.name)}</strong>
+          <strong style="color:var(--ink-dark);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(p.name)}</strong>
           <span class="muted" style="font-size:0.8rem">${escapeHtml(p.shape_style || 'BOOND Edition')}</span>
         </div>
-        <strong style="color:var(--boond-navy);font-size:0.9rem">${formatINR(p.price_inr)}</strong>
+        <strong style="color:var(--ink-dark);font-size:0.9rem">${formatINR(p.price_inr)}</strong>
       </a>
     `).join('');
 

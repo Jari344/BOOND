@@ -1,8 +1,10 @@
 import { api } from './api.js';
 import { toast, analyticsTrack } from './utils.js';
+import { springImpulse } from './motion.js';
 
 const CART_KEY = 'boond_cart_v1';
 const COUPON_KEY = 'boond_coupon_v1';
+const WISHLIST_KEY = 'boond_wishlist_v1';
 
 export const state = {
   settings: null,
@@ -10,7 +12,8 @@ export const state = {
   products: [],
   reviews: [],
   user: null,
-  cart: loadLocalCart(),
+  cart: loadLocalArray(CART_KEY),
+  wishlistIds: loadLocalArray(WISHLIST_KEY).map(Number).filter((n) => n > 0),
   couponCode: localStorage.getItem(COUPON_KEY) || '',
   loaded: false,
 };
@@ -24,9 +27,9 @@ export function notify() {
   for (const fn of listeners) fn(state);
 }
 
-function loadLocalCart() {
+function loadLocalArray(key) {
   try {
-    const raw = localStorage.getItem(CART_KEY);
+    const raw = localStorage.getItem(key);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -34,9 +37,9 @@ function loadLocalCart() {
   }
 }
 
-function saveLocalCart() {
+function saveLocal(key, val) {
   try {
-    localStorage.setItem(CART_KEY, JSON.stringify(state.cart));
+    localStorage.setItem(key, JSON.stringify(val));
   } catch {
     // Ignore storage quota issues
   }
@@ -83,6 +86,11 @@ export async function bootstrapStore() {
   state.user = data.user;
   state.loaded = true;
 
+  if (data.user && Array.isArray(data.wishlist_ids)) {
+    state.wishlistIds = [...new Set([...state.wishlistIds, ...data.wishlist_ids.map(Number)])];
+    saveLocal(WISHLIST_KEY, state.wishlistIds);
+  }
+
   // Refresh cart item metadata against live DB products
   state.cart = state.cart
     .map((ci) => {
@@ -100,7 +108,7 @@ export async function bootstrapStore() {
       };
     })
     .filter(Boolean);
-  saveLocalCart();
+  saveLocal(CART_KEY, state.cart);
   notify();
 }
 
@@ -111,25 +119,81 @@ export async function refreshStorefront() {
 export async function mergeServerCartOnLogin() {
   if (!state.user) return;
   try {
-    const res = await api.get('/api/cart');
-    if (Array.isArray(res.items) && res.items.length) {
-      for (const sItem of res.items) {
+    const [cartRes, wishRes] = await Promise.all([
+      api.get('/api/cart'),
+      api.get('/api/wishlist').catch(() => ({ product_ids: [] })),
+    ]);
+    if (Array.isArray(cartRes.items) && cartRes.items.length) {
+      for (const sItem of cartRes.items) {
         const existing = state.cart.find(
           (i) => i.product_id === sItem.product_id && i.variant_label === sItem.variant_label
         );
-        if (existing) {
-          existing.quantity = Math.max(existing.quantity, sItem.quantity);
-        } else {
-          state.cart.push(sItem);
-        }
+        if (existing) existing.quantity = Math.max(existing.quantity, sItem.quantity);
+        else state.cart.push(sItem);
       }
-      saveLocalCart();
+      saveLocal(CART_KEY, state.cart);
     }
+    const localWishes = [...state.wishlistIds];
+    const serverWishes = Array.isArray(wishRes.product_ids) ? wishRes.product_ids.map(Number) : [];
+    for (const pid of localWishes) {
+      if (!serverWishes.includes(pid)) {
+        api.post('/api/wishlist', { product_id: pid }).catch(() => {});
+      }
+    }
+    state.wishlistIds = [...new Set([...localWishes, ...serverWishes])];
+    saveLocal(WISHLIST_KEY, state.wishlistIds);
     scheduleServerCartSync();
     notify();
   } catch {
     // Non-blocking
   }
+}
+
+// Wishlist API
+export function isWishlisted(productId) {
+  return state.wishlistIds.includes(Number(productId));
+}
+
+export async function toggleWishlist(productId, triggerBtn = null) {
+  const pid = Number(productId);
+  if (!pid) return false;
+  const saved = isWishlisted(pid);
+  if (saved) {
+    state.wishlistIds = state.wishlistIds.filter((id) => id !== pid);
+  } else {
+    state.wishlistIds = [pid, ...state.wishlistIds];
+  }
+  saveLocal(WISHLIST_KEY, state.wishlistIds);
+  notify();
+
+  if (triggerBtn) {
+    triggerBtn.classList.toggle('is-saved', !saved);
+    triggerBtn.setAttribute('aria-pressed', !saved ? 'true' : 'false');
+    springImpulse(triggerBtn, { fromScale: saved ? 0.86 : 1.28, toScale: 1, dampingRatio: 0.62, response: 0.34 });
+  }
+
+  const product = state.products.find((p) => p.id === pid);
+  toast(
+    !saved
+      ? `${product?.name || 'Edition'} saved to wishlist`
+      : `${product?.name || 'Edition'} removed from wishlist`,
+    !saved ? 'success' : 'info'
+  );
+
+  if (state.user) {
+    try {
+      if (saved) await api.del(`/api/wishlist/${pid}`);
+      else await api.post('/api/wishlist', { product_id: pid });
+    } catch (err) {
+      // Revert on server failure
+      if (saved) state.wishlistIds = [pid, ...state.wishlistIds];
+      else state.wishlistIds = state.wishlistIds.filter((id) => id !== pid);
+      saveLocal(WISHLIST_KEY, state.wishlistIds);
+      notify();
+      toast(err.message || 'Could not sync wishlist.', 'error');
+    }
+  }
+  return !saved;
 }
 
 export function getCartCount() {
@@ -172,17 +236,17 @@ export function addToCart(product, { variantLabel = '', quantity = 1, openDrawer
       quantity: Math.min(product.stock, Math.max(1, quantity)),
     });
   }
-  saveLocalCart();
+  saveLocal(CART_KEY, state.cart);
 
   const finishSuccess = () => {
     notify();
     bumpCartBadge();
-    toast(`${product.name} added to your bag!`, 'success');
+    toast(`${product.name} added to your bag`, 'success');
     analyticsTrack('add_to_cart', { item_name: product.name, value: price, quantity });
     if (openDrawer) {
       window.setTimeout(() => {
         window.dispatchEvent(new CustomEvent('boond:open-cart'));
-      }, 180);
+      }, 170);
     }
   };
 
@@ -194,9 +258,9 @@ export function addToCart(product, { variantLabel = '', quantity = 1, openDrawer
       })
       .catch((err) => {
         state.cart = prevCart;
-        saveLocalCart();
+        saveLocal(CART_KEY, state.cart);
         notify();
-        toast(err.message || 'Could not update your cart. Please try again.', 'error');
+        toast(err.message || 'Could not update your bag. Please try again.', 'error');
         throw err;
       });
     return { added: true, synced: true, promise };
@@ -222,14 +286,14 @@ export function updateCartQty(productId, variantLabel, delta) {
     }
     item.quantity = next;
   }
-  saveLocalCart();
+  saveLocal(CART_KEY, state.cart);
   scheduleServerCartSync();
   notify();
 }
 
 export function removeFromCart(productId, variantLabel) {
   state.cart = state.cart.filter((i) => !(i.product_id === productId && i.variant_label === variantLabel));
-  saveLocalCart();
+  saveLocal(CART_KEY, state.cart);
   scheduleServerCartSync();
   notify();
 }
@@ -237,15 +301,14 @@ export function removeFromCart(productId, variantLabel) {
 export function clearCart() {
   state.cart = [];
   setCouponCode('');
-  saveLocalCart();
+  saveLocal(CART_KEY, state.cart);
   scheduleServerCartSync();
   notify();
 }
 
 function bumpCartBadge() {
   const badge = document.getElementById('cart-badge');
-  if (!badge) return;
-  badge.classList.remove('is-bump');
-  void badge.offsetWidth;
-  badge.classList.add('is-bump');
+  const pill = document.getElementById('cart-open');
+  if (badge) springImpulse(badge, { fromScale: 1.45, toScale: 1, dampingRatio: 0.62, response: 0.36 });
+  if (pill) springImpulse(pill, { fromScale: 1.08, toScale: 1, dampingRatio: 0.72, response: 0.32 });
 }

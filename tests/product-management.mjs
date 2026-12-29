@@ -8,16 +8,14 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const PORT = 3461;
 const BASE = `http://127.0.0.1:${PORT}`;
-const TEST_DB = path.join(ROOT, 'data', 'pm-test.db');
+const TEST_DOCDB = path.join(ROOT, 'data', 'pm-docdb');
 const TEST_UPLOADS = path.join(ROOT, 'data', 'pm-uploads');
 const ADMIN_EMAIL = 'pm-admin@boond.in';
 const TEMP_PASS = 'TempPm#123';
 const NEW_PASS = 'StrongPm#2026!';
 
 function cleanupFiles() {
-  for (const f of [TEST_DB, `${TEST_DB}-wal`, `${TEST_DB}-shm`]) {
-    if (fs.existsSync(f)) fs.unlinkSync(f);
-  }
+  fs.rmSync(TEST_DOCDB, { recursive: true, force: true });
   fs.rmSync(TEST_UPLOADS, { recursive: true, force: true });
 }
 
@@ -28,7 +26,9 @@ function startServer() {
       ...process.env,
       PORT: String(PORT),
       HOST: '127.0.0.1',
-      DATABASE_PATH: TEST_DB,
+      DOCDB_DIR: TEST_DOCDB,
+      MONGODB_URI: '',
+      BLOB_READ_WRITE_TOKEN: '',
       UPLOADS_DIR: TEST_UPLOADS,
       ADMIN_EMAIL,
       ADMIN_PASSWORD: TEMP_PASS,
@@ -98,7 +98,7 @@ try {
   const cat1 = cats[0];
   const cat2 = cats[1];
 
-  // Upload two real test images via multipart FormData
+  // Upload three real test images via multipart FormData
   const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
   const fd1 = new FormData();
   fd1.append('file', new Blob([tinyPng], { type: 'image/png' }), 'primary.png');
@@ -109,6 +109,11 @@ try {
   fd2.append('file', new Blob([tinyPng], { type: 'image/png' }), 'alt.png');
   const up2 = await admin.req('/api/admin/upload', { method: 'POST', body: fd2 });
   assert.equal(up2.status, 201);
+
+  const fd3 = new FormData();
+  fd3.append('file', new Blob([tinyPng], { type: 'image/png' }), 'third.png');
+  const up3 = await admin.req('/api/admin/upload', { method: 'POST', body: fd3 });
+  assert.equal(up3.status, 201);
 
   // TEST 1: Create new product (auto-generated slug & SKU + all fields)
   const badCreate = await admin.req('/api/admin/products', { method: 'POST', body: { name: 'X', short_description: '', price_inr: -5 } });
@@ -177,8 +182,8 @@ try {
       shape_style: 'Storm Cloud',
       sheet_count: 75,
       low_stock_threshold: 0,
-      image_url: up2.data.url,
-      gallery: [up2.data.url, up1.data.url],
+      image_url: up3.data.url,
+      gallery: [up3.data.url, up2.data.url, up1.data.url],
       cutout_url: up2.data.url,
       packaging_info: 'Upgraded matte cloud box',
       seo_title: 'Cloud BOOND Pro — Updated SEO Title',
@@ -190,8 +195,10 @@ try {
   assert.equal(edited.data.product.slug, 'cloud-boond-pro');
   assert.equal(edited.data.product.price_inr, 110);
   assert.equal(edited.data.product.compare_at_price_inr, 140);
+  assert.equal(edited.data.product.sale_price_inr, 110);
+  assert.equal(edited.data.product.is_on_sale, true);
   assert.equal(edited.data.product.low_stock_threshold, 0, 'Threshold 0 must NOT revert to 15');
-  assert.equal(edited.data.product.gallery[0], up2.data.url, 'Primary image must sync to gallery[0]');
+  assert.deepEqual(edited.data.product.gallery, [up3.data.url, up2.data.url, up1.data.url], 'Gallery reorder must persist');
   assert.equal(edited.data.product.cutout_url, up2.data.url);
   assert.equal(edited.data.product.category_id, cat2.id);
   console.log('✓ Tests 2–7: All editable fields, primary image swap, cutout, category & threshold=0 updated.');
@@ -265,7 +272,7 @@ try {
   assert.equal(permDel.status, 200);
   assert.equal(permDel.data.deleted, true);
 
-  // TEST 10: HARD RESTART SERVER & VERIFY PERSISTENCE IN SQLITE
+  // TEST 10: HARD RESTART SERVER & VERIFY PERSISTENCE IN DOCUMENT DB
   srv.child.kill('SIGTERM');
   await new Promise((r) => setTimeout(r, 300));
   srv = startServer();
@@ -278,7 +285,9 @@ try {
   assert.equal(liveProd.name, 'Cloud BOOND Pro');
   assert.equal(liveProd.price_inr, 110);
   assert.equal(liveProd.stock, 9);
-  assert.equal(liveProd.image_url, up2.data.url);
+  assert.equal(liveProd.image_url, up3.data.url);
+  assert.deepEqual(liveProd.gallery, [up3.data.url, up2.data.url, up1.data.url], 'Reordered gallery must persist after hard restart');
+  assert.equal(liveProd.availability, 'in_stock');
   assert.equal(liveProd.tagline, 'Pure Cloud Freshness!');
 
   const seoHtml = (await anon.req('/products/cloud-boond-pro')).data;

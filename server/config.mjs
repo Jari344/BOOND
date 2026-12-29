@@ -38,15 +38,33 @@ const defaultBaseUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL
   ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
   : `http://localhost:${process.env.PORT || 3000}`;
 
+const mongodbUri = String(process.env.MONGODB_URI || process.env.MONGO_URL || '').trim();
+const blobToken = String(process.env.BLOB_READ_WRITE_TOKEN || '').trim();
+
 export const config = {
   port: Number(process.env.PORT || 3000),
   host: process.env.HOST || '0.0.0.0',
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd: process.env.NODE_ENV === 'production',
+  isVercel,
   publicBaseUrl: (process.env.PUBLIC_BASE_URL || defaultBaseUrl).replace(/\/+$/, ''),
   cookieSecure: String(process.env.COOKIE_SECURE || '').toLowerCase() === 'true' || isVercel,
-  dbPath: resolvePath(process.env.DATABASE_PATH, isVercel ? '/tmp/boond.db' : 'data/boond.db'),
+
+  // Document Database configuration (MongoDB Atlas in prod, atomic Local DocDB in dev)
+  mongodbUri,
+  mongodbDbName: String(process.env.MONGODB_DB_NAME || 'boond').trim() || 'boond',
+  docDbDir: resolvePath(process.env.DOCDB_DIR, isVercel ? '/tmp/boond-docdb' : 'data/docdb'),
+
+  // Legacy SQLite path (ONLY for one-way migration script — never opened at runtime!)
+  legacySqlitePath: resolvePath(process.env.LEGACY_SQLITE_PATH || process.env.DATABASE_PATH, 'data/boond.db'),
+
+  // Vercel Blob Media Storage (server-side ONLY — never exposed to frontend!)
+  blobReadWriteToken: blobToken,
+  blobApiBaseUrl: String(process.env.BLOB_API_BASE_URL || 'https://blob.vercel-storage.com').replace(/\/+$/, ''),
+  blobApiVersion: String(process.env.BLOB_API_VERSION || '7'),
+  blobAccess: process.env.BLOB_ACCESS === 'private' ? 'private' : 'public',
   uploadsDir: resolvePath(process.env.UPLOADS_DIR, isVercel ? '/tmp/uploads' : 'data/uploads'),
+
   publicDir: path.join(ROOT_DIR, 'public'),
   sessionSecret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
   sessionTtlMs: Math.max(1, Number(process.env.SESSION_TTL_HOURS || 168)) * 3600 * 1000,

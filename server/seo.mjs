@@ -1,17 +1,16 @@
 import { escapeHtml } from './validators.mjs';
 import { config } from './config.mjs';
-import { getSetting, formatProduct } from './db.mjs';
 
-export function buildSeoPayload(db, pathname) {
-  const storeName = getSetting('store_name', 'BOOND');
-  const taglineHi = getSetting('tagline_hi', 'छोटी सी बूंद, बड़ी सफ़ाई।');
+export async function buildSeoPayload(repos, pathname) {
+  const storeName = await repos.settings.get('store_name', 'BOOND');
+  const taglineHi = await repos.settings.get('tagline_hi', 'छोटी सी बूंद, बड़ी सफ़ाई।');
   const baseUrl = config.publicBaseUrl;
   const defaultImage = `${baseUrl}/assets/brand/og-banner.jpg`;
 
   let title = `${storeName} — The Future of Clean Is Here | Pocket Paper Soap India`;
   let description = `${taglineHi} Discover uniquely shaped, portable BOOND paper soap editions — Gamer, Travel, Aqua, Nature & Fashion. Ultra thin, travel friendly, 50 sheets per pack.`;
   let image = defaultImage;
-  let canonical = `${baseUrl}${pathname === '/' ? '' : pathname}`;
+  const canonical = `${baseUrl}${pathname === '/' ? '' : pathname}`;
   let type = 'website';
   let jsonLd = {
     '@context': 'https://schema.org',
@@ -29,7 +28,7 @@ export function buildSeoPayload(db, pathname) {
     title = `Collections Lookbook | ${storeName}`;
     description = 'Explore the five signature BOOND paper soap shapes: Gamer, Travel, Aqua, Nature, and Fashion.';
   } else if (pathname === '/story') {
-    title = `Our Story — Ek Chhoti Si BOOND | ${storeName}`;
+    title = `Our Story — Small Drop. Big Idea. | ${storeName}`;
     description = 'The story behind BOOND, India’s creative pocket paper soap brand bringing joy and portability to everyday handwashing.';
   } else if (pathname === '/why-boond') {
     title = `Why BOOND? — Compact, Portable & Creative | ${storeName}`;
@@ -42,16 +41,8 @@ export function buildSeoPayload(db, pathname) {
     description = 'Secure BOOND store management dashboard.';
   } else if (pathname.startsWith('/products/')) {
     const slug = decodeURIComponent(pathname.replace('/products/', '').split('/')[0] || '');
-    const row = db.prepare(`
-      SELECT p.*, c.name AS category_name, c.slug AS category_slug,
-             (SELECT AVG(rating) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS rating_avg,
-             (SELECT COUNT(*) FROM reviews r WHERE r.product_id = p.id AND r.is_approved = 1) AS review_count
-      FROM products p
-      LEFT JOIN categories c ON c.id = p.category_id
-      WHERE p.slug = ? AND p.is_active = 1 AND p.is_archived = 0
-    `).get(slug);
-    if (row) {
-      const p = formatProduct(row);
+    const p = await repos.products.findBySlug(slug, { includeInactive: false });
+    if (p) {
       title = p.seo_title || `${p.name} — ${p.shape_style} Paper Soap | ${storeName}`;
       description = p.seo_description || p.short_description;
       image = p.image_url.startsWith('http') ? p.image_url : `${baseUrl}${p.image_url}`;
@@ -84,7 +75,8 @@ export function buildSeoPayload(db, pathname) {
     }
   }
 
-  return { title, description, image, canonical, type, jsonLd, analyticsId: getSetting('analytics_measurement_id', '') || config.analyticsMeasurementId };
+  const analyticsId = (await repos.settings.get('analytics_measurement_id', '')) || config.analyticsMeasurementId;
+  return { title, description, image, canonical, type, jsonLd, analyticsId };
 }
 
 export function injectSeoHtml(templateHtml, seo) {
@@ -112,13 +104,13 @@ export function injectSeoHtml(templateHtml, seo) {
   return templateHtml.replace('<!--SEO_META-->', tags);
 }
 
-export function buildSitemapXml(db) {
+export async function buildSitemapXml(repos) {
   const baseUrl = config.publicBaseUrl;
   const staticPaths = ['/', '/shop', '/collections', '/story', '/why-boond', '/contact', '/policies/privacy', '/policies/terms', '/policies/shipping'];
-  const products = db.prepare('SELECT slug, updated_at FROM products WHERE is_active = 1 AND is_archived = 0 ORDER BY id').all();
+  const products = await repos.products.list({ includeInactive: false, sort: 'featured' });
   const urls = [
     ...staticPaths.map((p) => `  <url><loc>${escapeHtml(baseUrl + p)}</loc><changefreq>weekly</changefreq><priority>${p === '/' ? '1.0' : '0.8'}</priority></url>`),
-    ...products.map((p) => `  <url><loc>${escapeHtml(`${baseUrl}/products/${p.slug}`)}</loc><lastmod>${escapeHtml(String(p.updated_at).slice(0, 10))}</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>`),
+    ...products.map((p) => `  <url><loc>${escapeHtml(`${baseUrl}/products/${p.slug}`)}</loc><lastmod>${escapeHtml(String(p.updated_at || new Date().toISOString()).slice(0, 10))}</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>`),
   ];
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`;
 }

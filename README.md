@@ -1,95 +1,74 @@
-<<<<<<< HEAD
-# BOOND — Editorial Full-Stack D2C Platform
+# BOOND — Premium iOS-Inspired D2C E-Commerce Platform
 
 > **छोटी सी बूंद, बड़ी सफ़ाई।** · *The Future of Clean Is Here.*
 
-A redesigned, editorial D2C e-commerce platform and full business operations console for **BOOND**, India's creative pocket paper soap brand. Built around the official BOOND brand identity, logo, product lineup, and five signature cutout editions (**Gamer BOOND**, **Travel BOOND**, **Aqua BOOND**, **Nature BOOND**, and **Fashion BOOND**).
-
----
-
-## Redesign & Upgrade Highlights
-
-### Visual Language & Colour System
-- **Editorial Poster Art Direction** featuring oversized overlapping **solid & outlined** display typography (`Syne`, `Space Grotesk`, `Plus Jakarta Sans`, `Noto Sans Devanagari`), generous whitespace, hairline borders, concentric geometric rings, and floating product cutouts.
-- **Refined BOOND Palette**:
-  - Lemon Cream `#F4F29B` (Hero, How It Works & Final CTA)
-  - Warm Cream `#FFF9E9` (Editorial Body)
-  - Deep Navy `#073B70` (Primary Ink, Brand Story & Footer)
-  - Periwinkle Blue `#7776D8` (Overlapping Accent Typography & Geometric Rings)
-  - Water Blue `#168BD2` (Droplets & Aqua Edition)
-  - Saffron Orange `#FF851B` (Indian Heritage Accent & CTAs)
-- **Minimal Navigation**: BOOND logo on the left; `Shop`, `Collections`, `Our Story` in the center; `Contact`, `Account`, search, and `Cart` on the right.
-
-### True Scroll-Driven Layered Parallax Engine (`public/js/parallax.js`)
-A smooth, `requestAnimationFrame`-lerped, GPU-composited (`translate3d`, `rotate`, `scale`) scroll engine supporting mobile damping and `prefers-reduced-motion`:
-- **Layer A — Background watermark** (`~0.15x` scroll speed)
-- **Layer B — Thin outlined concentric circles** (varying speeds & opposing rotations)
-- **Layer C — Oversized solid & outlined typography** (`~0.35x` scroll speed with opposing horizontal drift)
-- **Layer D — Central floating BOOND product cluster** (`~0.65x` scroll speed with subtle rotation & scale)
-- **Layer E — Foreground water droplets & stamp** (`~1.15x` scroll speed)
-- Plus: hairline scroll progress bar, word-by-word scroll-lit introduction headline, dedicated full-bleed alternating parallax bands on `/collections` and `/#collections`.
-
-### Storefront Experience
-- **8 Editorial Homepage Sections**: Lemon Parallax Hero, Scroll-Lit Introduction, 5 Signature Collection Bands, Interactive 3-Step *How It Works*, Asymmetrical *Why BOOND*, Deep-Navy Brand Story (*Small Drop. Big Idea.*), Genuine Customer Reviews (zero fake data), and Final CTA.
-- **Full E-Commerce Catalog**: `/shop` with category chips, live search & sorting; `/collections` editorial lookbook; dedicated `/products/:slug` PDPs with image zoom gallery, variants, stock badges, specifications, related items, and verified-buyer reviews.
-- **Cart, Checkout & Accounts**: Persistent cart drawer & `/cart` page synced to SQLite for signed-in users, free-shipping meter, server-side coupon math (`BOOND10`), Cash on Delivery, **Online Payment Test Mode** with strict HMAC-SHA256 verification, customer accounts, saved addresses, and `/track` order & courier tracking.
-- **SEO**: Dynamic server-injected `<title>`, meta description, Open Graph/Twitter cards, JSON-LD `Product` structured data, `/sitemap.xml`, `/robots.txt`, WhatsApp FAB, contact form, newsletter signup, and optional GA4 hook.
-
-### Expanded Admin Console (`/admin`)
-Secured by server-side RBAC, salted `scryptSync` password hashing, `HttpOnly; SameSite=Lax` sessions, and **mandatory temporary-password change on first login**:
-- **Overview** — Live sales, estimated net profit, orders, expenses, open returns, low product stock, low packaging stock, and 14-day SVG sales chart.
-- **Products & Categories** — Full CRUD, variants, stock alerts, pricing, and magic-byte-validated image uploads.
-- **Packaging Materials** — Track sleeves, outer boxes, dry pouches, mailers, unit costs (₹), reorder alerts, and linked suppliers.
-- **Suppliers** — Manage manufacturers, printers, packaging vendors, lead times, and statuses.
-- **Orders** — Search, filter, status progression, courier & AWB tracking, auto stock restoration on cancel, and test-mode refunds.
-- **Shipping & Fulfillment** — Dedicated dispatch board to assign couriers, enter tracking IDs, and mark orders Shipped/Delivered.
-- **Returns & Refunds** — Log return/replacement/refund requests synced directly with order & payment statuses.
-- **Expenses** — Track operational, packaging, shipping, and marketing costs in INR.
-- **Customers, Coupons, Reviews, Inbox & Newsletter** — Full store CRM, promo engine, genuine review moderation, inquiry triage, and subscriber list.
-- **Business Reports & CSV Exports** — Real-time financial rollups (gross/net sales, discounts, refunds, expenses, net profit estimate, AOV, retail & packaging inventory value) + RFC-4180 formula-safe CSV downloads.
-- **Website Content (CMS) & Settings** — Live editing for hero/intro/story/CTA copy, FAQ, banners, shipping fees, COD/test-payment toggles, contacts, and social links.
+A full-stack D2C e-commerce platform and business operations console for **BOOND**, India's sculpted pocket paper soap brand (**Gamer BOOND**, **Travel BOOND**, **Aqua BOOND**, **Nature BOOND**, and **Fashion BOOND**).
 
 ---
 
 ## Architecture
-Zero-external-dependency **Node.js 24** full-stack architecture:
-- **Backend**: Native `node:http` REST API + SSR SEO injection + `node:crypto` HMAC & `scryptSync` auth.
-- **Database**: Built-in `node:sqlite` (`DatabaseSync`) with WAL mode, foreign keys, atomic transactions, and idempotent column migrations (`users`, `sessions`, `categories`, `products`, `addresses`, `coupons`, `orders`, `order_items`, `order_status_history`, `payments`, `reviews`, `cart_items`, `store_settings`, `contact_messages`, `newsletter_subscribers`, `suppliers`, `packaging_materials`, `expenses`, `returns`).
-- **Frontend**: Modular ES-Module SPA with zero build step and instant startup.
+
+- **Frontend:** Modular ES-Module SPA styled with an iOS-inspired deep obsidian & warm alabaster design language, Liquid Glass navigation/sheets, and a custom Apple-inspired spring-physics motion engine (`public/js/motion.js`).
+- **Backend:** Native Node.js 24 (`server/index.mjs`) with zero mandatory runtime build step, SSR SEO meta/JSON-LD injection (`server/seo.mjs`), HMAC-SHA256 payment verification, and strict RBAC.
+- **Document Database Layer (`server/db/` + `server/repositories/`):**
+  - Production: **MongoDB Atlas** (`MONGODB_URI`) — managed document DB with unique indexes and transactional stock/order operations.
+  - Local dev / offline tests: Atomic file-backed document store (`./data/docdb/`, serialized queue + temp-write/fsync/rename + rollback snapshots).
+  - See [MIGRATION_PLAN.md](./MIGRATION_PLAN.md) for the complete SQLite → Document DB migration architecture.
+- **Media Storage (`server/services/blob-storage.mjs`):**
+  - Production: **Vercel Blob** (`BLOB_READ_WRITE_TOKEN`, strictly server-side).
+  - Local dev fallback: `./data/uploads/` with magic-byte validation, unique filenames, XHR upload progress, replacement, and reference-checked deletion.
+  - All media metadata is persisted in the `media_assets` document collection.
 
 ---
 
-## Getting Started
+## Quick Start
 
-### Prerequisites
-- **Node.js ≥ 22.5** (verified on Node.js 24.x)
-
-### 1. Environment Variables
 ```bash
 cp .env.example .env
-```
-Configure strong values for `SESSION_SECRET`, `PAYMENT_WEBHOOK_SECRET`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD`.
-- `.env` and `data/*.db*` are **gitignored** — never commit credentials to Git.
-- On first boot, the initial admin password is hashed via `scryptSync` and flagged with `must_change_password = 1`, forcing a password change on first login before any `/api/admin/*` routes unlock.
-
-### 2. Run Server
-```bash
+# Migrate existing SQLite data (read-only on data/boond.db):
+npm run migrate:docdb
+# Start server:
 npm start
 ```
-- Storefront: `http://localhost:3000`
-- Collections Lookbook: `http://localhost:3000/collections`
-- Admin Dashboard: `http://localhost:3000/admin`
 
-### 3. Run End-to-End Smoke Tests
-```bash
-npm run test:smoke
-```
-Verifies health, SEO/JSON-LD/sitemap/robots, storefront bootstrap, customer auth & RBAC, server-side cart/coupon math, atomic stock decrement, forged vs valid HMAC payment verification, tracking privacy, verified reviews, forced first-login password change, upload magic-byte checks, product/coupon/supplier/packaging/expense/return CRUD, shipping tracking, reports, and CSV exports.
+### Scripts
+- `npm start` — Start server on `PORT` (default `3000`).
+- `npm run dev` — Start with file watching.
+- `npm run seed` — Idempotently initialize indexes, starter categories/products/settings, and admin bootstrap account.
+- `npm run migrate:docdb` — Safely migrate `data/boond.db` (read-only) into the configured document DB (`DOCDB_DIR` or `MONGODB_URI`).
+- `npm run blob:upload-assets` — Upload `public/assets/*` brand/product media to Vercel Blob (requires `BLOB_READ_WRITE_TOKEN`).
+- `npm run typecheck` — Run syntax and static type checks.
+- `npm run build` — Run verification build script (`dist/build-manifest.json` + asset/module integrity checks).
+- `npm run test:smoke` — End-to-end API, auth, checkout, HMAC payment, upload, and business CRUD suite.
+- `npm run test:products` — Product CRUD, gallery, stock history, safe archiving, and hard-restart persistence suite.
+- `npm run test:audit` — Migration parity, Vercel Blob REST contract (mock server), wishlist, audit logs, security headers, and concurrency oversell suite.
+
+---
+
+## Key Environment Variables
+
+| Variable | Purpose |
+| --- | --- |
+| `MONGODB_URI` | Managed MongoDB Atlas connection string (production) |
+| `MONGODB_DB_NAME` | Database name (default `boond`) |
+| `DOCDB_DIR` | Local document store directory when `MONGODB_URI` is unset (default `./data/docdb`) |
+| `BLOB_READ_WRITE_TOKEN` | Vercel Blob server-side token (**never** expose to frontend) |
+| `SESSION_SECRET` | Cryptographic secret for sessions |
+| `PAYMENT_WEBHOOK_SECRET` | HMAC-SHA256 secret for payment callback verification |
+| `PUBLIC_BASE_URL` | Canonical origin for SEO, sitemap, and Open Graph tags |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Bootstrap admin credentials (only used when no admin exists) |
+
+---
+
+## Security
+- Salted `scryptSync` password hashing with timing-safe comparison.
+- SHA-256 hashed session tokens in `HttpOnly; SameSite=Lax` cookies (`Secure` on HTTPS/Vercel).
+- Mandatory password change on first login for bootstrapped admin accounts.
+- Server-side price, coupon, shipping, and atomic inventory checks on every order.
+- Magic-byte file upload validation (PNG/JPG/WEBP/GIF, 4 MB cap) and CSP security headers.
+- Audit log (`audit_logs`) tracking critical admin mutations.
 
 ---
 
 ## License
 Private brand asset & software for **BOOND**.
-=======
-# BOOND
->>>>>>> 3cb94c1cb11614a63b53ae5bc614f77ccb135d98
