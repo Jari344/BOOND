@@ -61,16 +61,6 @@ export function parseCookies(cookieHeader) {
   return cookies;
 }
 
-export function extractSessionToken(req) {
-  const cookies = parseCookies(req.headers?.cookie);
-  let rawToken = cookies[SESSION_COOKIE_NAME] || '';
-  if (!rawToken) {
-    const auth = String(req.headers?.authorization || '');
-    if (auth.startsWith('Bearer ')) rawToken = auth.slice(7).trim();
-  }
-  return rawToken;
-}
-
 export function isHttpsRequest(req = null) {
   if (config.cookieSecure) return true;
   if (!req) return false;
@@ -94,7 +84,7 @@ export function clearSessionCookie(req = null) {
   return buildSessionCookie('', 0, req);
 }
 
-// Fixed-window in-memory rate limiter for auth, uploads, quotes, orders & contact endpoints
+// Simple fixed-window in-memory rate limiter for auth/contact endpoints
 const buckets = new Map();
 export function checkRateLimit(key, maxHits = 20, windowMs = 60_000) {
   const now = Date.now();
@@ -112,62 +102,58 @@ export function checkRateLimit(key, maxHits = 20, windowMs = 60_000) {
   return entry.count <= maxHits;
 }
 
-export async function getSessionUser(repos, req) {
-  const rawToken = extractSessionToken(req);
+export function getSessionUser(db, req) {
+  const cookies = parseCookies(req.headers.cookie);
+  let rawToken = cookies[SESSION_COOKIE_NAME] || '';
+  if (!rawToken) {
+    const auth = req.headers.authorization || '';
+    if (auth.startsWith('Bearer ')) rawToken = auth.slice(7).trim();
+  }
   if (!rawToken || rawToken.length < 20) return null;
 
   const tokenHash = hashToken(rawToken);
-  const session = await repos.sessions.findByTokenHash(tokenHash);
-  if (!session) return null;
+  const row = db.prepare(`
+    SELECT u.id, u.name, u.email, u.phone, u.role, u.must_change_password, u.created_at, s.id AS session_id, s.expires_at
+    FROM sessions s
+    JOIN users u ON u.id = s.user_id
+    WHERE s.token_hash = ?
+  `).get(tokenHash);
 
-  if (new Date(session.expires_at).getTime() <= Date.now()) {
-    await repos.sessions.deleteById(session.id);
+  if (!row) return null;
+  if (new Date(row.expires_at).getTime() <= Date.now()) {
+    db.prepare('DELETE FROM sessions WHERE id = ?').run(row.session_id);
     return null;
   }
-
-  const user = await repos.users.findById(session.user_id);
-  if (!user) {
-    await repos.sessions.deleteById(session.id);
-    return null;
-  }
-
   return {
-    id: Number(user.id),
-    name: user.name,
-    email: user.email,
-    phone: user.phone || '',
-    role: user.role,
-    must_change_password: Boolean(user.must_change_password),
-    created_at: user.created_at,
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    phone: row.phone,
+    role: row.role,
+    must_change_password: Boolean(row.must_change_password),
+    created_at: row.created_at,
     token_hash: tokenHash,
   };
 }
 
-export async function createSession(repos, userId, req) {
+export function createSession(db, userId, req) {
   const rawToken = generateSessionToken();
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + config.sessionTtlMs).toISOString();
-  const ua = String(req.headers?.['user-agent'] || '').slice(0, 240);
-  const ip = String(req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim().slice(0, 64);
+  const ua = String(req.headers['user-agent'] || '').slice(0, 240);
+  const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim().slice(0, 64);
 
-  await repos.sessions.create({
-    token_hash: tokenHash,
-    user_id: userId,
-    user_agent: ua,
-    ip_address: ip,
-    expires_at: expiresAt,
-  });
-
-  // Occasional opportunistic pruning of expired sessions
-  if (Math.random() < 0.05) {
-    repos.sessions.pruneExpired().catch(() => {});
-  }
+  db.prepare(`
+    INSERT INTO sessions (token_hash, user_id, user_agent, ip_address, expires_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(tokenHash, userId, ua, ip, expiresAt);
 
   return rawToken;
 }
 
-export async function destroySession(repos, req) {
-  const rawToken = extractSessionToken(req);
+export function destroySession(db, req) {
+  const cookies = parseCookies(req.headers.cookie);
+  const rawToken = cookies[SESSION_COOKIE_NAME] || '';
   if (!rawToken) return;
-  await repos.sessions.deleteByTokenHash(hashToken(rawToken));
+  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(rawToken));
 }
