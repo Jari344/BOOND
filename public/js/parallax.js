@@ -28,7 +28,7 @@ function updateScrollProgressAndHeader(scrollY) {
     // Check whether floating nav sits over a dark obsidian section or warm alabaster section
     const probeY = 44;
     let isDark = false;
-    const darkSections = document.querySelectorAll('.ed-hero, .page-hero, .ed-story, .col-band:nth-child(odd), .site-footer');
+    const darkSections = document.querySelectorAll('.ed-hero, .page-hero, .ed-story, .col-band:nth-child(odd), .site-footer, [data-header-surface="dark"]');
     for (const sec of darkSections) {
       const r = sec.getBoundingClientRect();
       if (r.top <= probeY && r.bottom >= probeY) {

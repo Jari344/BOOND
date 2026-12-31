@@ -32,6 +32,7 @@ import { renderAdminPage } from './admin/admin.js';
 const appEl = document.getElementById('app');
 let searchController = null;
 let navLinksEl = null;
+let activeRouteCleanup = null;
 
 function parseQuery(searchStr) {
   const obj = {};
@@ -131,6 +132,10 @@ async function renderRoute() {
   document.querySelectorAll('.pdp-sticky-bar').forEach((el) => el.remove());
 
   const performRender = async () => {
+    if (typeof activeRouteCleanup === 'function') {
+      try { activeRouteCleanup(); } catch { /* ignore */ }
+      activeRouteCleanup = null;
+    }
     window.scrollTo({ top: 0, behavior: 'instant' });
 
     if (pathname.startsWith('/admin')) {
@@ -146,7 +151,8 @@ async function renderRoute() {
       renderHomePage(appEl);
     } else if (pathname === '/shop') {
       document.title = 'Shop All Editions | BOOND';
-      renderShopPage(appEl, query);
+      const cleanup = renderShopPage(appEl, query);
+      if (typeof cleanup === 'function') activeRouteCleanup = cleanup;
     } else if (pathname === '/collections') {
       document.title = 'Collections Lookbook | BOOND';
       renderCollectionsPage(appEl);
@@ -344,7 +350,11 @@ function bindGlobalEvents() {
       const href = link.getAttribute('href') || '/';
       if (href.startsWith('/products/')) {
         const slug = decodeURIComponent(href.slice('/products/'.length).split(/[/?#]/)[0]);
-        captureSharedProductOrigin(link.closest('.product-card, .col-band__visual') || link, slug);
+        const sceneEl = link.closest('.ps-scene');
+        const originSource = sceneEl
+          ? (sceneEl.querySelector('.ps-scene__product-img') || sceneEl.querySelector('.ps-scene__visual') || link)
+          : (link.closest('.product-card, .col-band__visual') || link);
+        captureSharedProductOrigin(originSource, slug);
       }
       e.preventDefault();
       mobileDrawer.close({ restoreFocus: false });
