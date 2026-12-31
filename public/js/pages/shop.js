@@ -1,18 +1,18 @@
 /**
- * BOOND — Immersive Scroll-Driven Shop Exhibition
- * ------------------------------------------------
- * Transforms /shop into a cinematic vertical product exhibition:
- *  - Sticky full-bleed stage with Apple-style scroll-driven cross-transitions
- *  - Unique dynamic environment per product (curated + automatic procedural worlds)
- *  - Live DB catalog via /api/products (category, search, sort preserved)
- *  - Compositor-only transform/opacity choreography (zero scroll re-renders)
- *  - Full Android tablet, mobile, desktop, keyboard & reduced-motion support
+ * BOOND — Immersive Scroll-Driven Shop Exhibition (Performance-Optimized)
+ * ------------------------------------------------------------------------
+ *  - True 3D scroll-driven product roll/rotate (translate3d + rotate3d + scale)
+ *  - Single rAF scroll loop with cached viewport metrics & dirty-checked DOM writes
+ *  - Zero forced layout reads during scroll, zero inherited CSS variable cascades
+ *  - IntersectionObserver + on-demand backdrop preloading (current + next only)
+ *  - Automatic low-power / weak-device graceful FX scaling (.is-lite-fx)
+ *  - Live DB catalog via /api/products (category, search, sort, cart, details intact)
  */
 
 import { state } from '../store.js';
 import { api } from '../api.js';
 import { escapeHtml, formatINR, prefersReducedMotion } from '../utils.js';
-import { resolveProductEnvironment, renderProductScene } from '../product-scene.js';
+import { resolveProductEnvironment, renderProductScene, hydrateSceneBackdrop } from '../product-scene.js';
 import {
   initPillTabs,
   updatePillTabs,
@@ -20,7 +20,6 @@ import {
   bindOriginDropdownButton,
   openOriginMenu,
   closeAllOriginMenus,
-  triggerHandoffEnter,
 } from '../interactions.js';
 import { refreshReveals } from '../parallax.js';
 
@@ -32,16 +31,16 @@ const SORT_OPTIONS = [
 ];
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
-const smoothstep = (edge0, edge1, x) => {
-  const t = clamp((x - edge0) / Math.max(0.0001, edge1 - edge0), 0, 1);
+const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / Math.max(0.0001, e1 - e0), 0, 1);
   return t * t * (3 - 2 * t);
 };
 const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
 const easeInOutSine = (t) => -(Math.cos(Math.PI * clamp(t, 0, 1)) - 1) / 2;
 
 /**
- * Adds a gentle dwell plateau around every integer scene index so natural scrolling
- * rests confidently on each product before transitioning smoothly to the next.
+ * Gentle dwell plateau around each integer index so natural scrolling lands squarely
+ * on every product before smoothly rolling and crossfading into the next world.
  */
 function mapWithDwell(rawPos, maxIdx) {
   if (maxIdx <= 0) return 0;
@@ -49,64 +48,157 @@ function mapWithDwell(rawPos, maxIdx) {
   const base = Math.floor(clamped);
   if (base >= maxIdx) return maxIdx;
   const frac = clamped - base;
-  const dwell = 0.16;
+  const dwell = 0.14;
   if (frac <= dwell) return base;
   if (frac >= 1 - dwell) return base + 1;
-  const inner = (frac - dwell) / (1 - dwell * 2);
-  return base + easeInOutSine(inner);
+  return base + easeInOutSine((frac - dwell) / (1 - dwell * 2));
+}
+
+function detectWeakDevice() {
+  if (typeof navigator === 'undefined') return false;
+  const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  if (conn?.saveData) return true;
+  if (typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4) {
+    return true;
+  }
+  if (typeof navigator.deviceMemory === 'number' && navigator.deviceMemory > 0 && navigator.deviceMemory <= 4) {
+    return true;
+  }
+  return false;
+}
+
+function scheduleIdle(fn, fallbackMs = 140) {
+  if (typeof window.requestIdleCallback === 'function') {
+    const id = window.requestIdleCallback(fn, { timeout: 600 });
+    return () => window.cancelIdleCallback?.(id);
+  }
+  const id = window.setTimeout(fn, fallbackMs);
+  return () => window.clearTimeout(id);
 }
 
 /**
- * Zero-dependency, compositor-only scroll choreographer for the Shop Exhibition.
- * Reads scroll position on rAF and mutates transform/opacity directly on cached nodes.
+ * Zero-dependency, compositor-only scroll engine with dirty-checked writes,
+ * cached metrics, IntersectionObserver preloading, and true 3D roll transitions.
  */
-function createShopScrollEngine({ exhibitionEl, hudEl, trackEl, stageEl, stopsEl, railEl, footerHudEl, countEl, progressFillEl, scrollCueEl, scenes, envs }) {
+function createShopScrollEngine({ exhibitionEl, hudEl, trackEl, stopsEl, railEl, footerHudEl, countEl, progressFillEl, scrollCueEl, scenes }) {
   let rafId = null;
+  let stopObserver = null;
+  let cancelPreload = null;
   let destroyed = false;
   let activeIdx = -1;
-  let segPx = 800;
-  let maxIdx = Math.max(0, scenes.length - 1);
+  let lastProgress = -1;
+  let lastPastTrack = null;
+  let lastCueGone = null;
+
+  // Cached layout metrics (never read inside the scroll frame)
+  let vh = 800;
+  let isCompact = false;
+  let segPx = 860;
+  let maxScroll = 0;
   let trackTopAbs = 0;
+  const maxIdx = Math.max(0, scenes.length - 1);
 
   const reducedMq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const isReduced = () => Boolean(reducedMq?.matches);
 
-  // Cache DOM refs once so scroll loop never triggers querySelector or layout reads
-  const sceneRefs = scenes.map((el) => ({
+  const sceneRefs = scenes.map((el, idx) => ({
+    idx,
     el,
     bg: el.querySelector('.ps-scene__bg'),
     fx: el.querySelector('.ps-scene__fx-layer'),
     copy: el.querySelector('.ps-scene__copy'),
     visual: el.querySelector('.ps-scene__visual'),
-    baseTilt: Number(el.dataset.baseTilt || 0),
     accent: el.dataset.sceneAccent || '#E07A22',
-    isOffscreen: true,
-    isInteractive: false,
+    rollDir: idx % 2 === 0 ? 1 : -1,
+    isOffscreen: idx !== 0,
+    isActive: idx === 0,
+    isInteractive: idx === 0,
+    isTransitioning: false,
+    // Last committed style values for zero-redundant-write dirty checking
+    lastO: '',
+    lastZ: '',
+    lastBgT: '',
+    lastFxO: '',
+    lastFxT: '',
+    lastVisO: '',
+    lastVisT: '',
+    lastCopyO: '',
+    lastCopyT: '',
   }));
 
   const railItems = railEl ? [...railEl.querySelectorAll('.shop-rail__item')] : [];
 
+  // Create semantic scroll-stop elements ONCE (updated via style.top only on resize)
+  const stopNodes = [];
+  if (stopsEl) {
+    stopsEl.innerHTML = scenes
+      .map((s, i) => `<div class="shop-stop" id="scene-${escapeHtml(s.dataset.sceneSlug || i)}" data-stop-idx="${i}"></div>`)
+      .join('');
+    stopNodes.push(...stopsEl.querySelectorAll('.shop-stop'));
+  }
+
+  function hydrateWindow(centerIdx) {
+    if (destroyed) return;
+    const prev = sceneRefs[centerIdx - 1];
+    const curr = sceneRefs[centerIdx];
+    const next = sceneRefs[centerIdx + 1];
+    if (curr) hydrateSceneBackdrop(curr.el);
+    if (next) hydrateSceneBackdrop(next.el);
+    if (prev) hydrateSceneBackdrop(prev.el);
+  }
+
   function setActiveIndex(nextIdx) {
     if (nextIdx === activeIdx) return;
+    const prevIdx = activeIdx;
     activeIdx = nextIdx;
-    const accent = sceneRefs[activeIdx]?.accent || '#E07A22';
-    exhibitionEl.style.setProperty('--active-accent', accent);
 
+    // Update only the two tiny leaf chrome nodes (zero ancestor CSS var cascade!)
+    const accent = sceneRefs[activeIdx]?.accent || '#E07A22';
+    if (progressFillEl) progressFillEl.style.backgroundColor = accent;
+    if (scrollCueEl) scrollCueEl.style.setProperty('--cue-accent', accent);
     if (countEl) {
       countEl.textContent = `${String(activeIdx + 1).padStart(2, '0')} / ${String(scenes.length).padStart(2, '0')}`;
     }
-    for (let i = 0; i < railItems.length; i++) {
-      const isAct = i === activeIdx;
-      railItems[i].classList.toggle('is-active', isAct);
-      railItems[i].setAttribute('aria-current', isAct ? 'true' : 'false');
+
+    if (prevIdx >= 0 && railItems[prevIdx]) {
+      railItems[prevIdx].classList.remove('is-active');
+      railItems[prevIdx].setAttribute('aria-current', 'false');
     }
+    if (railItems[activeIdx]) {
+      railItems[activeIdx].classList.add('is-active');
+      railItems[activeIdx].setAttribute('aria-current', 'true');
+    }
+
+    // Preload ONLY current + immediate next/previous backgrounds
+    hydrateWindow(activeIdx);
+  }
+
+  function setupStopObserver() {
+    stopObserver?.disconnect();
+    stopObserver = null;
+    if (isReduced() || !('IntersectionObserver' in window) || !stopNodes.length) return;
+
+    stopObserver = new IntersectionObserver(
+      (entries) => {
+        if (destroyed) return;
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const idx = Number(entry.target.dataset.stopIdx || 0);
+            hydrateWindow(idx);
+          }
+        }
+      },
+      { rootMargin: '40% 0px 40% 0px', threshold: 0 }
+    );
+    for (const node of stopNodes) stopObserver.observe(node);
   }
 
   function applyStaticReducedState() {
+    stopObserver?.disconnect();
     trackEl.style.height = 'auto';
-    if (stopsEl) stopsEl.innerHTML = '';
     for (const ref of sceneRefs) {
-      ref.el.classList.add('is-live', 'is-interactive');
+      hydrateSceneBackdrop(ref.el);
+      ref.el.classList.add('is-live', 'is-active', 'is-interactive');
       ref.el.classList.remove('is-offscreen');
       ref.el.style.opacity = '';
       ref.el.style.visibility = '';
@@ -116,7 +208,12 @@ function createShopScrollEngine({ exhibitionEl, hudEl, trackEl, stageEl, stopsEl
       if (ref.bg) ref.bg.style.transform = '';
       if (ref.fx) { ref.fx.style.transform = ''; ref.fx.style.opacity = ''; }
       if (ref.copy) { ref.copy.style.transform = ''; ref.copy.style.opacity = ''; }
-      if (ref.visual) { ref.visual.style.transform = ''; ref.visual.style.opacity = ''; }
+      if (ref.visual) {
+        ref.visual.classList.remove('is-transitioning');
+        ref.visual.style.transform = '';
+        ref.visual.style.opacity = '';
+      }
+      ref.lastO = ref.lastBgT = ref.lastFxO = ref.lastFxT = ref.lastVisO = ref.lastVisT = ref.lastCopyO = ref.lastCopyT = '';
     }
     railEl?.classList.add('is-hidden');
     footerHudEl?.classList.add('is-hidden');
@@ -129,87 +226,94 @@ function createShopScrollEngine({ exhibitionEl, hudEl, trackEl, stageEl, stopsEl
       return;
     }
 
-    const vh = Math.max(480, window.innerHeight || 800);
-    const isNarrow = window.innerWidth <= 768;
-    segPx = Math.round(vh * (isNarrow ? 1.04 : 1.14));
-    maxIdx = Math.max(0, scenes.length - 1);
+    vh = Math.max(480, window.innerHeight || 800);
+    isCompact = window.innerWidth <= 768;
+    segPx = Math.round(vh * (isCompact ? 1.02 : 1.1));
+    maxScroll = maxIdx * segPx;
 
-    const totalHeight = vh + maxIdx * segPx;
-    trackEl.style.height = `${totalHeight}px`;
-
+    trackEl.style.height = `${vh + maxScroll}px`;
     const rect = trackEl.getBoundingClientRect();
     trackTopAbs = rect.top + (window.scrollY || window.pageYOffset || 0);
 
-    // Position semantic scroll stops (used by rail jump, Index jump & anchor links)
-    if (stopsEl) {
-      stopsEl.innerHTML = scenes
-        .map((s, i) => `<div class="shop-stop" id="scene-${escapeHtml(s.dataset.sceneSlug || i)}" style="top:${i * segPx}px"></div>`)
-        .join('');
+    for (let i = 0; i < stopNodes.length; i++) {
+      stopNodes[i].style.top = `${i * segPx}px`;
     }
+
+    lastPastTrack = null;
+    lastCueGone = null;
+    setupStopObserver();
 
     const single = scenes.length <= 1;
     railEl?.classList.toggle('is-hidden', single);
     footerHudEl?.classList.toggle('is-hidden', single);
+
     updateFrame();
   }
 
   function updateFrame() {
     rafId = null;
-    if (destroyed || !exhibitionEl.isConnected) return;
-    if (isReduced()) {
-      applyStaticReducedState();
-      return;
-    }
+    if (destroyed || !exhibitionEl.isConnected || isReduced()) return;
 
     const scrollY = window.scrollY || window.pageYOffset || 0;
-    const vh = Math.max(480, window.innerHeight || 800);
-    const isCompact = window.innerWidth <= 768;
     const localScroll = scrollY - trackTopAbs;
-    const maxScroll = Math.max(0, maxIdx * segPx);
 
-    // Hide floating HUD, rail & progress pill once scrolled past sticky track into finale/footer
     const pastTrack = localScroll > maxScroll + vh * 0.22;
-    hudEl?.classList.toggle('is-hidden', pastTrack);
-    if (scenes.length > 1) {
-      railEl?.classList.toggle('is-hidden', pastTrack);
-      footerHudEl?.classList.toggle('is-hidden', pastTrack);
+    if (pastTrack !== lastPastTrack) {
+      lastPastTrack = pastTrack;
+      hudEl?.classList.toggle('is-hidden', pastTrack);
+      if (scenes.length > 1) {
+        railEl?.classList.toggle('is-hidden', pastTrack);
+        footerHudEl?.classList.toggle('is-hidden', pastTrack);
+      }
     }
 
     const rawPos = maxIdx > 0 ? clamp(localScroll / segPx, 0, maxIdx) : 0;
     const virtualIdx = mapWithDwell(rawPos, maxIdx);
     const overallProgress = maxIdx > 0 ? rawPos / maxIdx : 1;
 
-    if (progressFillEl) {
+    if (progressFillEl && Math.abs(overallProgress - lastProgress) > 0.001) {
+      lastProgress = overallProgress;
       progressFillEl.style.transform = `scaleX(${overallProgress.toFixed(4)})`;
     }
-    if (scrollCueEl) {
-      scrollCueEl.classList.toggle('is-gone', rawPos > 0.14 || scenes.length <= 1);
+
+    const cueGone = rawPos > 0.14 || scenes.length <= 1;
+    if (cueGone !== lastCueGone) {
+      lastCueGone = cueGone;
+      scrollCueEl?.classList.toggle('is-gone', cueGone);
     }
 
     const roundedActive = Math.round(virtualIdx);
     setActiveIndex(roundedActive);
 
-    const productTravelIn = isCompact ? 22 : 30;
-    const productTravelOut = isCompact ? 18 : 24;
-    const bgShift = isCompact ? 3.2 : 4.5;
-    const fxShift = isCompact ? 9 : 13;
+    const enterY = isCompact ? 22 : 30;
+    const exitY = isCompact ? 18 : 24;
+    const enterRoll = isCompact ? 22 : 34;
+    const exitRoll = isCompact ? 18 : 28;
+    const bgShift = isCompact ? 3 : 4.2;
+    const fxShift = isCompact ? 7 : 11;
+    const copyInY = isCompact ? 20 : 30;
+    const copyOutY = isCompact ? 14 : 22;
 
     for (let i = 0; i < sceneRefs.length; i++) {
       const ref = sceneRefs[i];
       const d = i - virtualIdx;
       const absD = Math.abs(d);
 
-      // Cull distant scenes completely (zero animation & compositing overhead)
-      if (absD > 1.08) {
+      // Cull distant scenes completely — stops rendering, painting, and ambient keyframes
+      if (absD > 1.04) {
         if (!ref.isOffscreen) {
           ref.isOffscreen = true;
-          ref.el.classList.remove('is-live', 'is-interactive');
+          ref.isActive = false;
+          ref.isInteractive = false;
+          ref.isTransitioning = false;
+          ref.el.classList.remove('is-live', 'is-active', 'is-interactive');
           ref.el.classList.add('is-offscreen');
+          ref.visual?.classList.remove('is-transitioning');
           ref.el.style.opacity = '0';
           ref.el.style.visibility = 'hidden';
           ref.el.setAttribute('aria-hidden', 'true');
           if ('inert' in ref.el) ref.el.inert = true;
-          ref.isInteractive = false;
+          ref.lastO = '0';
         }
         continue;
       }
@@ -219,63 +323,15 @@ function createShopScrollEngine({ exhibitionEl, hudEl, trackEl, stageEl, stopsEl
         ref.el.classList.remove('is-offscreen');
         ref.el.classList.add('is-live');
         ref.el.style.visibility = 'visible';
-      }
-
-      let sceneOpacity = 1;
-      let bgScale = 1.03;
-      let bgY = 0;
-      let fxOpacity = 1;
-      let fxY = 0;
-      let pY = 0;
-      let pScale = 1;
-      let pRot = 0;
-      let pOpacity = 1;
-      let cY = 0;
-      let cOpacity = 1;
-      let zIdx = 2;
-
-      if (d > 0) {
-        // Incoming scene rising smoothly from bottom while previous cross-fades out
-        const u = clamp(1 - d, 0, 1);
-        const uEase = easeOutCubic(u);
-        sceneOpacity = smoothstep(0.0, 0.78, u);
-        bgScale = 1.11 - 0.08 * uEase;
-        bgY = (1 - u) * bgShift;
-        fxOpacity = smoothstep(0.08, 0.88, u);
-        fxY = (1 - u) * fxShift;
-        pY = (1 - uEase) * productTravelIn;
-        pScale = 0.82 + 0.18 * uEase;
-        pRot = (1 - uEase) * ref.baseTilt * 2.2;
-        pOpacity = smoothstep(0.05, 0.62, u);
-        // Editorial text arrives cleanly slightly behind the lead product
-        const tText = smoothstep(0.24, 0.90, u);
-        cY = (1 - tText) * (isCompact ? 22 : 34);
-        cOpacity = tText;
-        zIdx = 3; // Incoming environment softly veils over outgoing scene
-      } else if (d < 0) {
-        // Outgoing scene receding gently upward as next scene arrives
-        const u = clamp(1 + d, 0, 1); // 1 (center) -> 0 (exited)
-        const out = 1 - u;
-        const outEase = easeInOutSine(out);
-        sceneOpacity = smoothstep(0.04, 0.86, u);
-        bgScale = 1.03 - outEase * 0.04;
-        bgY = -out * (bgShift * 0.85);
-        fxOpacity = smoothstep(0.18, 0.92, u);
-        fxY = -out * (fxShift * 0.8);
-        pY = -outEase * productTravelOut;
-        pScale = 1 - outEase * 0.14;
-        pRot = -outEase * ref.baseTilt * 1.6;
-        pOpacity = smoothstep(0.22, 0.90, u);
-        // Outgoing copy clears early so two titles never fight for attention
-        const tText = smoothstep(0.42, 0.90, u);
-        cY = -(1 - tText) * (isCompact ? 16 : 26);
-        cOpacity = tText;
-        zIdx = 2;
-      } else {
-        zIdx = 3;
+        hydrateSceneBackdrop(ref.el);
       }
 
       const isAct = i === roundedActive;
+      if (isAct !== ref.isActive) {
+        ref.isActive = isAct;
+        // Ambient CSS keyframes run strictly on the single active scene
+        ref.el.classList.toggle('is-active', isAct);
+      }
       if (isAct !== ref.isInteractive) {
         ref.isInteractive = isAct;
         ref.el.classList.toggle('is-interactive', isAct);
@@ -283,22 +339,122 @@ function createShopScrollEngine({ exhibitionEl, hudEl, trackEl, stageEl, stopsEl
         if ('inert' in ref.el) ref.el.inert = !isAct;
       }
 
-      ref.el.style.zIndex = String(zIdx);
-      ref.el.style.opacity = sceneOpacity.toFixed(3);
+      const transitioning = absD > 0.004;
+      if (transitioning !== ref.isTransitioning) {
+        ref.isTransitioning = transitioning;
+        // Promote GPU layer ONLY on the product hero during active 3D transition
+        ref.visual?.classList.toggle('is-transitioning', transitioning);
+      }
+
+      let sceneO = 1;
+      let bgScale = 1.02;
+      let bgY = 0;
+      let fxO = 1;
+      let fxY = 0;
+      let pY = 0;
+      let pScale = 1;
+      let pRoll = 0;
+      let pO = 1;
+      let cY = 0;
+      let cO = 1;
+      let zIdx = '3';
+      let rx = 0.28;
+      let rz = -0.14;
+
+      if (d > 0) {
+        // Incoming scene: product rolls up smoothly into 3D focus as its environment crossfades in
+        const u = clamp(1 - d, 0, 1);
+        const uEase = easeOutCubic(u);
+        const inv = 1 - uEase;
+        sceneO = smoothstep(0.0, 0.78, u);
+        bgScale = 1.09 - 0.07 * uEase;
+        bgY = (1 - u) * bgShift;
+        fxO = smoothstep(0.14, 0.88, u);
+        fxY = (1 - u) * fxShift;
+        pY = inv * enterY;
+        pScale = 0.80 + 0.20 * uEase;
+        pRoll = -inv * enterRoll * ref.rollDir;
+        pO = smoothstep(0.06, 0.58, u);
+        const tText = smoothstep(0.24, 0.90, u);
+        cY = (1 - tText) * copyInY;
+        cO = tText;
+        zIdx = '3';
+      } else if (d < 0) {
+        // Outgoing scene: product rolls gently away upward as the next world rises over it
+        const u = clamp(1 + d, 0, 1);
+        const out = 1 - u;
+        const outEase = easeInOutSine(out);
+        sceneO = smoothstep(0.04, 0.88, u);
+        bgScale = 1.02 - outEase * 0.03;
+        bgY = -out * (bgShift * 0.85);
+        fxO = smoothstep(0.22, 0.92, u);
+        fxY = -out * (fxShift * 0.8);
+        pY = -outEase * exitY;
+        pScale = 1 - outEase * 0.15;
+        pRoll = outEase * exitRoll * ref.rollDir;
+        pO = smoothstep(0.20, 0.88, u);
+        rx = -0.26;
+        rz = 0.14;
+        const tText = smoothstep(0.42, 0.90, u);
+        cY = -(1 - tText) * copyOutY;
+        cO = tText;
+        zIdx = '2';
+      }
+
+      // Dirty-check every CSS write — zero redundant style commits in dwell zones
+      const oStr = sceneO.toFixed(3);
+      if (oStr !== ref.lastO) {
+        ref.lastO = oStr;
+        ref.el.style.opacity = oStr;
+      }
+      if (zIdx !== ref.lastZ) {
+        ref.lastZ = zIdx;
+        ref.el.style.zIndex = zIdx;
+      }
       if (ref.bg) {
-        ref.bg.style.transform = `translate3d(0, ${bgY.toFixed(2)}%, 0) scale(${bgScale.toFixed(3)})`;
+        const bgT = `translate3d(0,${bgY.toFixed(2)}%,0) scale(${bgScale.toFixed(3)})`;
+        if (bgT !== ref.lastBgT) {
+          ref.lastBgT = bgT;
+          ref.bg.style.transform = bgT;
+        }
       }
       if (ref.fx) {
-        ref.fx.style.opacity = fxOpacity.toFixed(3);
-        ref.fx.style.transform = `translate3d(0, ${fxY.toFixed(2)}%, 0)`;
+        const fxOStr = fxO.toFixed(3);
+        const fxTStr = `translate3d(0,${fxY.toFixed(2)}%,0)`;
+        if (fxOStr !== ref.lastFxO) {
+          ref.lastFxO = fxOStr;
+          ref.fx.style.opacity = fxOStr;
+        }
+        if (fxTStr !== ref.lastFxT) {
+          ref.lastFxT = fxTStr;
+          ref.fx.style.transform = fxTStr;
+        }
       }
       if (ref.visual) {
-        ref.visual.style.opacity = pOpacity.toFixed(3);
-        ref.visual.style.transform = `translate3d(0, ${pY.toFixed(2)}vh, 0) scale(${pScale.toFixed(3)}) rotate(${pRot.toFixed(2)}deg)`;
+        const visOStr = pO.toFixed(3);
+        const visTStr = Math.abs(pRoll) < 0.05 && Math.abs(pY) < 0.05 && Math.abs(pScale - 1) < 0.002
+          ? 'translate3d(0,0,0) scale(1)'
+          : `translate3d(0,${pY.toFixed(2)}%,0) rotate3d(${rx},1,${rz},${pRoll.toFixed(2)}deg) scale(${pScale.toFixed(3)})`;
+        if (visOStr !== ref.lastVisO) {
+          ref.lastVisO = visOStr;
+          ref.visual.style.opacity = visOStr;
+        }
+        if (visTStr !== ref.lastVisT) {
+          ref.lastVisT = visTStr;
+          ref.visual.style.transform = visTStr;
+        }
       }
       if (ref.copy) {
-        ref.copy.style.opacity = cOpacity.toFixed(3);
-        ref.copy.style.transform = `translate3d(0, ${cY.toFixed(1)}px, 0)`;
+        const copyOStr = cO.toFixed(3);
+        const copyTStr = `translate3d(0,${cY.toFixed(1)}px,0)`;
+        if (copyOStr !== ref.lastCopyO) {
+          ref.lastCopyO = copyOStr;
+          ref.copy.style.opacity = copyOStr;
+        }
+        if (copyTStr !== ref.lastCopyT) {
+          ref.lastCopyT = copyTStr;
+          ref.copy.style.transform = copyTStr;
+        }
       }
     }
   }
@@ -309,13 +465,13 @@ function createShopScrollEngine({ exhibitionEl, hudEl, trackEl, stageEl, stopsEl
   }
 
   function scrollToScene(idx) {
-    const targetIdx = clamp(idx, 0, Math.max(0, scenes.length - 1));
+    const targetIdx = clamp(idx, 0, maxIdx);
+    hydrateWindow(targetIdx);
     if (isReduced()) {
       scenes[targetIdx]?.scrollIntoView({ behavior: 'auto', block: 'start' });
       return;
     }
-    const targetY = trackTopAbs + targetIdx * segPx;
-    window.scrollTo({ top: Math.max(0, targetY), behavior: 'smooth' });
+    window.scrollTo({ top: Math.max(0, trackTopAbs + targetIdx * segPx), behavior: 'smooth' });
   }
 
   function onRailKeydown(e) {
@@ -332,7 +488,7 @@ function createShopScrollEngine({ exhibitionEl, hudEl, trackEl, stageEl, stopsEl
       scrollToScene(0);
     } else if (e.key === 'End') {
       e.preventDefault();
-      scrollToScene(scenes.length - 1);
+      scrollToScene(maxIdx);
     }
   }
 
@@ -351,12 +507,21 @@ function createShopScrollEngine({ exhibitionEl, hudEl, trackEl, stageEl, stopsEl
 
   measure();
 
+  // Preload ONLY scene 1 (the next product) after first paint settles
+  if (sceneRefs[1] && !isReduced()) {
+    cancelPreload = scheduleIdle(() => {
+      if (!destroyed) hydrateSceneBackdrop(sceneRefs[1].el);
+    }, 180);
+  }
+
   return {
     scrollToScene,
     refresh: measure,
     getActiveIndex: () => Math.max(0, activeIdx),
     destroy() {
       destroyed = true;
+      cancelPreload?.();
+      stopObserver?.disconnect();
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;
@@ -375,6 +540,7 @@ export function renderShopPage(container, query = {}) {
   const initialSearch = query.search || '';
   const initialSort = SORT_OPTIONS.some((o) => o.value === query.sort) ? query.sort : 'featured';
   const initialProductSlug = query.product || '';
+  const liteFx = detectWeakDevice();
 
   let currentCat = initialCategory;
   let currentSearch = initialSearch;
@@ -386,8 +552,7 @@ export function renderShopPage(container, query = {}) {
   let disposed = false;
 
   container.innerHTML = `
-    <div class="shop-exhibition" id="shop-exhibition" data-header-surface="dark">
-      <!-- Floating Liquid Glass Filter, Search, Sort & Index Bar -->
+    <div class="shop-exhibition ${liteFx ? 'is-lite-fx' : ''}" id="shop-exhibition" data-header-surface="dark">
       <div class="shop-hud" id="shop-hud">
         <div class="shop-hud__bar" role="region" aria-label="Shop filters and sorting">
           <div class="shop-hud__cats" id="shop-cats" role="tablist" aria-label="Filter by category">
@@ -411,16 +576,13 @@ export function renderShopPage(container, query = {}) {
         </div>
       </div>
 
-      <!-- Vertical Scroll-Driven Showcase Track & Sticky Stage -->
       <div class="shop-track" id="shop-track">
         <div class="shop-stops" id="shop-stops" aria-hidden="true"></div>
         <div class="shop-stage" id="shop-stage"></div>
       </div>
 
-      <!-- Right-Edge Chapter Navigation Rail -->
       <nav class="shop-rail is-hidden" id="shop-rail" aria-label="Jump to edition"></nav>
 
-      <!-- Bottom Scroll Cue & Exhibition Progress Pill -->
       <div class="shop-footer-hud is-hidden" id="shop-footer-hud" aria-hidden="true">
         <div class="shop-scroll-cue" id="shop-scroll-cue">
           <span class="shop-scroll-cue__mouse"></span>
@@ -434,7 +596,6 @@ export function renderShopPage(container, query = {}) {
         </div>
       </div>
 
-      <!-- Closing Bridge into Global Footer -->
       <section class="shop-finale" id="shop-finale" data-header-surface="dark">
         <div class="container">
           <span class="kicker kicker--light" style="justify-content:center">The Exhibition</span>
@@ -557,12 +718,10 @@ export function renderShopPage(container, query = {}) {
 
     const envs = currentProducts.map((p, i) => resolveProductEnvironment(p, i));
 
-    // Render all dynamic product scenes once; scroll engine animates GPU transform/opacity only
     stageEl.innerHTML = currentProducts
       .map((product, i) => renderProductScene(product, { index: i, total: currentProducts.length, env: envs[i] }))
       .join('');
 
-    // Build right-edge chapter rail
     railEl.innerHTML = currentProducts
       .map((product, i) => `
         <button
@@ -593,7 +752,6 @@ export function renderShopPage(container, query = {}) {
       exhibitionEl,
       hudEl,
       trackEl,
-      stageEl,
       stopsEl,
       railEl,
       footerHudEl,
@@ -601,11 +759,9 @@ export function renderShopPage(container, query = {}) {
       progressFillEl,
       scrollCueEl,
       scenes: sceneEls,
-      envs,
     });
 
     trackEl.classList.remove('is-switching');
-    triggerHandoffEnter(stageEl);
 
     if (scrollToSlug) {
       const matchIdx = currentProducts.findIndex((p) => p.slug === scrollToSlug);
@@ -620,7 +776,6 @@ export function renderShopPage(container, query = {}) {
   async function loadProducts({ initial = false } = {}) {
     const seq = ++reqSeq;
 
-    // Instant 0ms render on default load when live DB catalog is already hydrated
     if (initial && state.loaded && !currentCat && !currentSearch && currentSort === 'featured' && state.products.length) {
       paintProducts(state.products, { scrollToSlug: initialProductSlug, resetScroll: false });
       return;
@@ -650,7 +805,6 @@ export function renderShopPage(container, query = {}) {
     }
   }
 
-  // Category chip clicks
   container.querySelectorAll('#shop-cats .shop-hud__chip').forEach((btn) => {
     btn.addEventListener('click', () => {
       const next = btn.dataset.cat || '';
@@ -662,7 +816,6 @@ export function renderShopPage(container, query = {}) {
     });
   });
 
-  // Live debounced search
   searchInput?.addEventListener('input', (e) => {
     const val = e.target.value;
     searchWrap?.classList.toggle('has-value', val.length > 0);
@@ -695,7 +848,6 @@ export function renderShopPage(container, query = {}) {
     loadProducts();
   });
 
-  // Quick-jump Index dropdown (reuses Origin-Aware Menu primitive!)
   indexBtn?.addEventListener('click', () => {
     if (!currentProducts.length) return;
     const activeIdx = engine?.getActiveIndex?.() ?? 0;
@@ -713,15 +865,12 @@ export function renderShopPage(container, query = {}) {
     });
   });
 
-  // Finale back-to-top button
   container.querySelector('#shop-back-top')?.addEventListener('click', () => {
     window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
   });
 
-  // Sync URL on load for default state cleanly
   loadProducts({ initial: true });
 
-  // Return route cleanup hook for app.js
   return () => {
     disposed = true;
     window.clearTimeout(searchTimer);

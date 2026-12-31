@@ -9,36 +9,57 @@ let revealObserver = null;
 let currentScroll = 0;
 let targetScroll = 0;
 let initialized = false;
+let cachedMaxScroll = 1;
+let cachedVh = 800;
+let cachedMobileFactor = 1;
+let lastPromoScrolled = null;
+let lastHeaderDark = null;
 
 const prefersReduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const isMobile = () => window.innerWidth <= 820;
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
+function cacheViewportMetrics() {
+  cachedVh = Math.max(400, window.innerHeight || 800);
+  cachedMobileFactor = isMobile() ? 0.5 : 1;
+  cachedMaxScroll = Math.max(1, document.documentElement.scrollHeight - cachedVh);
+}
+
 function updateScrollProgressAndHeader(scrollY) {
-  const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-  const progress = clamp(scrollY / maxScroll, 0, 1);
+  const progress = clamp(scrollY / cachedMaxScroll, 0, 1);
 
   const bar = document.getElementById('scroll-progress');
   if (bar) bar.style.transform = `scaleX(${progress.toFixed(4)})`;
 
-  document.body.classList.toggle('is-promo-scrolled', scrollY > 36);
+  const promoScrolled = scrollY > 36;
+  if (promoScrolled !== lastPromoScrolled) {
+    lastPromoScrolled = promoScrolled;
+    document.body.classList.toggle('is-promo-scrolled', promoScrolled);
+  }
 
   const header = document.getElementById('site-header');
   if (header) {
-    // Check whether floating nav sits over a dark obsidian section or warm alabaster section
-    const probeY = 44;
     let isDark = false;
-    const darkSections = document.querySelectorAll('.ed-hero, .page-hero, .ed-story, .col-band:nth-child(odd), .site-footer, [data-header-surface="dark"]');
-    for (const sec of darkSections) {
-      const r = sec.getBoundingClientRect();
-      if (r.top <= probeY && r.bottom >= probeY) {
-        isDark = true;
-        break;
+    // On the dark full-bleed Shop exhibition, skip per-frame getBoundingClientRect() scans
+    if (document.body.classList.contains('is-shop-exhibition')) {
+      isDark = true;
+    } else {
+      const probeY = 44;
+      const darkSections = document.querySelectorAll('.ed-hero, .page-hero, .ed-story, .col-band:nth-child(odd), .site-footer, [data-header-surface="dark"]');
+      for (const sec of darkSections) {
+        const r = sec.getBoundingClientRect();
+        if (r.top <= probeY && r.bottom >= probeY) {
+          isDark = true;
+          break;
+        }
       }
     }
-    header.classList.toggle('site-header--dark', isDark);
-    header.classList.toggle('site-header--light', !isDark);
-    header.dataset.surface = isDark ? 'dark' : 'light';
+    if (isDark !== lastHeaderDark) {
+      lastHeaderDark = isDark;
+      header.classList.toggle('site-header--dark', isDark);
+      header.classList.toggle('site-header--light', !isDark);
+      header.dataset.surface = isDark ? 'dark' : 'light';
+    }
   }
   return progress;
 }
@@ -112,22 +133,27 @@ function updateScrollLitWords(vh) {
 function renderFrame() {
   rafId = null;
   if (prefersReduced()) {
-    updateScrollProgressAndHeader(window.scrollY);
+    updateScrollProgressAndHeader(window.scrollY || 0);
     document.querySelectorAll('.scroll-word').forEach((w) => w.classList.add('is-lit'));
     return;
   }
 
   targetScroll = window.scrollY || window.pageYOffset || 0;
+
+  // On /shop, the exhibition engine owns scroll choreography directly (single rAF loop)
+  if (document.body.classList.contains('is-shop-exhibition')) {
+    currentScroll = targetScroll;
+    updateScrollProgressAndHeader(targetScroll);
+    return;
+  }
+
   const diff = targetScroll - currentScroll;
   currentScroll = Math.abs(diff) < 0.35 ? targetScroll : currentScroll + diff * 0.16;
 
-  const vh = window.innerHeight || 800;
-  const mobileFactor = isMobile() ? 0.5 : 1;
-
   updateScrollProgressAndHeader(currentScroll);
-  updateHeroLayers(currentScroll, mobileFactor);
-  updateSectionParallax(vh, mobileFactor);
-  updateScrollLitWords(vh);
+  updateHeroLayers(currentScroll, cachedMobileFactor);
+  updateSectionParallax(cachedVh, cachedMobileFactor);
+  updateScrollLitWords(cachedVh);
 
   if (Math.abs(targetScroll - currentScroll) >= 0.35) {
     rafId = window.requestAnimationFrame(renderFrame);
@@ -138,13 +164,19 @@ function scheduleTick() {
   if (!rafId) rafId = window.requestAnimationFrame(renderFrame);
 }
 
+function handleResize() {
+  cacheViewportMetrics();
+  scheduleTick();
+}
+
 export function initParallaxAndReveals() {
   if (!initialized) {
     initialized = true;
     currentScroll = window.scrollY || 0;
     targetScroll = currentScroll;
+    cacheViewportMetrics();
     window.addEventListener('scroll', scheduleTick, { passive: true });
-    window.addEventListener('resize', scheduleTick, { passive: true });
+    window.addEventListener('resize', handleResize, { passive: true });
   }
   refreshReveals();
   renderFrame();
@@ -152,6 +184,8 @@ export function initParallaxAndReveals() {
 
 export function refreshReveals() {
   if (revealObserver) revealObserver.disconnect();
+  lastHeaderDark = null;
+  cacheViewportMetrics();
   const els = document.querySelectorAll('.reveal');
   // Assign gentle staggered delays within sibling grids (30–60ms capped)
   const parentCount = new WeakMap();

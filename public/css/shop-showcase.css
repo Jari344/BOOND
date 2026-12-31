@@ -39,10 +39,10 @@ body.has-promo-bar:not(.is-promo-scrolled) .shop-hud {
   padding: 0.34rem 0.44rem;
   border-radius: var(--radius-pill);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(11, 12, 16, 0.62);
-  backdrop-filter: blur(22px) saturate(170%);
-  -webkit-backdrop-filter: blur(22px) saturate(170%);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  background: rgba(11, 12, 16, 0.72);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.12);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -240,15 +240,16 @@ body.has-promo-bar:not(.is-promo-scrolled) .shop-hud {
 }
 .ps-scene.is-live {
   visibility: visible;
-  will-change: opacity;
 }
 .ps-scene.is-interactive {
   pointer-events: auto;
   z-index: 3;
 }
+/* Pause ambient FX on all non-active scenes so only 1 scene animates at a time */
+.ps-scene:not(.is-active) .ps-fx *,
 .ps-scene.is-offscreen .ps-fx *,
-.ps-scene:not(.is-live) .ps-fx * {
-  animation-play-state: paused !important;
+.shop-exhibition.is-lite-fx .ps-fx * {
+  animation: none !important;
 }
 
 /* Layer 1: Background Backdrop Image / Procedural Artwork Wash */
@@ -269,7 +270,6 @@ body.has-promo-bar:not(.is-promo-scrolled) .shop-hud {
 }
 .ps-scene__bg-img {
   object-fit: cover;
-  filter: saturate(1.06) brightness(0.92);
 }
 
 .ps-scene__procedural-bg {
@@ -280,13 +280,12 @@ body.has-promo-bar:not(.is-promo-scrolled) .shop-hud {
 }
 .ps-scene__artwork-wash {
   position: absolute;
-  inset: -12%;
-  width: 124%;
-  height: 124%;
+  inset: -6%;
+  width: 112%;
+  height: 112%;
   object-fit: cover;
-  opacity: 0.24;
-  filter: blur(42px) saturate(1.35) brightness(0.75);
-  transform: scale(1.1);
+  opacity: 0.16;
+  filter: blur(14px);
 }
 
 .ps-scene__tint {
@@ -295,22 +294,21 @@ body.has-promo-bar:not(.is-promo-scrolled) .shop-hud {
   background:
     radial-gradient(ellipse 52% 54% at 68% 50%, var(--scene-glow) 0%, transparent 72%),
     radial-gradient(circle at 20% 22%, var(--scene-glow-2) 0%, transparent 60%);
-  mix-blend-mode: screen;
-  opacity: 0.45;
+  opacity: 0.34;
   pointer-events: none;
 }
 
 /* Subtle environment-tuned tint & scrim adjustments */
-.ps-scene--railway .ps-scene__tint { opacity: 0.5; }
+.ps-scene--railway .ps-scene__tint { opacity: 0.36; }
 .ps-scene--railway .ps-scene__scrim {
   background:
     linear-gradient(96deg, rgba(6, 9, 16, 0.72) 0%, rgba(6, 9, 16, 0.46) 40%, rgba(6, 9, 16, 0.08) 68%, rgba(6, 9, 16, 0.28) 100%),
     linear-gradient(180deg, rgba(6, 9, 16, 0.48) 0%, transparent 24%, transparent 74%, rgba(6, 9, 16, 0.66) 100%);
 }
-.ps-scene--water .ps-scene__tint { opacity: 0.36; }
-.ps-scene--gaming .ps-scene__tint { opacity: 0.52; }
-.ps-scene--botanical .ps-scene__tint { opacity: 0.42; }
-.ps-scene--atelier .ps-scene__tint { opacity: 0.4; }
+.ps-scene--water .ps-scene__tint { opacity: 0.26; }
+.ps-scene--gaming .ps-scene__tint { opacity: 0.38; }
+.ps-scene--botanical .ps-scene__tint { opacity: 0.30; }
+.ps-scene--atelier .ps-scene__tint { opacity: 0.28; }
 
 /* Layer 2: Environment-Specific Atmospheric Motifs */
 .ps-scene__fx-layer {
@@ -327,6 +325,7 @@ body.has-promo-bar:not(.is-promo-scrolled) .shop-hud {
 .ps-fx__rail-shaft {
   position: absolute;
   top: -20%;
+  left: 10%;
   width: 34%;
   height: 140%;
   background: linear-gradient(180deg, rgba(255, 190, 120, 0.20) 0%, rgba(232, 131, 42, 0.06) 45%, transparent 78%);
@@ -421,13 +420,12 @@ body.has-promo-bar:not(.is-promo-scrolled) .shop-hud {
   bottom: -14%;
   height: 46%;
   background-image:
-    linear-gradient(to right, rgba(114, 184, 255, 0.11) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(114, 184, 255, 0.11) 1px, transparent 1px);
-  background-size: 56px 56px;
+    linear-gradient(to top, rgba(114, 184, 255, 0.14), transparent 85%),
+    linear-gradient(to right, rgba(114, 184, 255, 0.09) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(114, 184, 255, 0.09) 1px, transparent 1px);
+  background-size: 100% 100%, 56px 56px, 56px 56px;
   transform: perspective(480px) rotateX(68deg);
-  mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, transparent 92%);
-  -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.72) 0%, transparent 92%);
-  opacity: 0.55;
+  opacity: 0.45;
 }
 .ps-fx__hud-ticks {
   position: absolute;
@@ -444,11 +442,13 @@ body.has-promo-bar:not(.is-promo-scrolled) .shop-hud {
 .ps-fx__sunbeam {
   position: absolute;
   top: -22%;
+  left: 16%;
   width: 30%;
   height: 150%;
   background: linear-gradient(180deg, rgba(226, 255, 196, 0.18) 0%, rgba(123, 217, 95, 0.05) 48%, transparent 80%);
   transform: rotate(-24deg);
-  animation: psShaftDrift 16s ease-in-out infinite alternate;
+  opacity: 0.58;
+  animation: psSunbeamDrift 16s ease-in-out infinite alternate;
 }
 .ps-fx__sunbeam--a { left: 16%; opacity: 0.62; }
 .ps-fx__sunbeam--b { left: 48%; width: 18%; opacity: 0.34; animation-delay: -7s; }
@@ -508,7 +508,7 @@ body.has-promo-bar:not(.is-promo-scrolled) .shop-hud {
 .ps-fx__motes span:nth-child(3) { top: 38%; left: 86%; width: 3px; height: 3px; animation-delay: -6s; }
 .ps-fx__motes span:nth-child(4) { top: 72%; left: 48%; width: 4px; height: 4px; animation-delay: -9s; opacity: 0.26; }
 .ps-fx__motes span:nth-child(5) { top: 18%; left: 74%; width: 2.5px; height: 2.5px; animation-delay: -11s; }
-.ps-fx__motes--dew span { box-shadow: 0 0 10px var(--scene-rim); }
+.ps-fx__motes--dew span { opacity: 0.52; }
 
 /* Procedural Motifs for Newly Added Products */
 .ps-fx__proc-arc {
@@ -574,6 +574,7 @@ body.has-promo-bar:not(.is-promo-scrolled) .shop-hud {
   gap: clamp(1.5rem, 4vw, 4.2rem);
   padding-top: calc(122px + env(safe-area-inset-top, 0px));
   padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  perspective: 1100px;
 }
 body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
   padding-top: calc(152px + env(safe-area-inset-top, 0px));
@@ -608,9 +609,7 @@ body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
   padding: 0.3rem 0.78rem;
   border-radius: var(--radius-pill);
   border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(10, 12, 16, 0.42);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(10, 12, 16, 0.62);
   font-size: 0.7rem;
   font-weight: 600;
   letter-spacing: 0.09em;
@@ -622,7 +621,6 @@ body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
   height: 6px;
   border-radius: 50%;
   background: var(--scene-rim);
-  box-shadow: 0 0 8px var(--scene-accent);
 }
 
 .ps-scene__title {
@@ -760,6 +758,12 @@ body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
   align-items: center;
   justify-content: center;
   transform-origin: center center;
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.ps-scene__visual.is-transitioning {
+  will-change: transform, opacity;
 }
 .ps-scene__halo {
   position: absolute;
@@ -815,9 +819,7 @@ body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
   width: 100%;
   height: 100%;
   object-fit: contain;
-  filter:
-    drop-shadow(0 36px 52px rgba(0, 0, 0, 0.64))
-    drop-shadow(0 0 28px var(--scene-glow));
+  filter: drop-shadow(0 20px 26px rgba(0, 0, 0, 0.50));
 }
 
 .ps-scene__product-wrap--framed {
@@ -863,11 +865,11 @@ body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
   gap: 0.55rem;
   padding: 0.55rem 0.42rem;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(10, 11, 15, 0.48);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  transition: opacity 260ms var(--ease-out), transform 260ms var(--ease-out);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(10, 11, 15, 0.68);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition: opacity 240ms var(--ease-out), transform 240ms var(--ease-out);
 }
 .shop-rail.is-hidden {
   opacity: 0;
@@ -912,7 +914,6 @@ body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
 .shop-rail__item.is-active .shop-rail__dot {
   height: 24px;
   background: var(--dot-accent, var(--ink-light));
-  box-shadow: 0 0 10px var(--dot-accent, rgba(255, 255, 255, 0.5));
 }
 
 /* Bottom Scroll Progress & Initial Scroll Hint */
@@ -941,15 +942,13 @@ body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
   padding: 0.38rem 0.88rem;
   border-radius: var(--radius-pill);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(10, 12, 16, 0.54);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: rgba(10, 12, 16, 0.72);
   color: rgba(247, 245, 240, 0.88);
   font-size: 0.72rem;
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  transition: opacity 260ms var(--ease-out), transform 260ms var(--ease-out);
+  transition: opacity 240ms var(--ease-out), transform 240ms var(--ease-out);
 }
 .shop-scroll-cue.is-gone {
   opacity: 0;
@@ -971,7 +970,7 @@ body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
   height: 4px;
   margin-left: -1px;
   border-radius: 2px;
-  background: var(--active-accent);
+  background: var(--cue-accent, var(--accent));
   animation: psScrollDot 1.9s ease-in-out infinite;
 }
 
@@ -981,14 +980,12 @@ body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
   gap: 0.65rem;
   padding: 0.3rem 0.76rem;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(10, 12, 16, 0.52);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(10, 12, 16, 0.72);
   font-size: 0.7rem;
   font-weight: 600;
   letter-spacing: 0.08em;
-  color: rgba(247, 245, 240, 0.82);
+  color: rgba(247, 245, 240, 0.86);
   font-variant-numeric: tabular-nums;
 }
 .shop-progress-track {
@@ -1103,8 +1100,12 @@ body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
 
 /* ==================== Subtle Keyframe Animations ==================== */
 @keyframes psShaftDrift {
-  from { transform: rotate(22deg) translate3d(-18px, 0, 0); }
-  to { transform: rotate(22deg) translate3d(22px, 0, 0); }
+  from { transform: rotate(22deg) translate3d(-16px, 0, 0); }
+  to { transform: rotate(22deg) translate3d(18px, 0, 0); }
+}
+@keyframes psSunbeamDrift {
+  from { transform: rotate(-24deg) translate3d(-14px, 0, 0); }
+  to { transform: rotate(-24deg) translate3d(16px, 0, 0); }
 }
 @keyframes psLampPulse {
   0%, 100% { opacity: 0.28; transform: scale(1); }
@@ -1294,6 +1295,35 @@ body.has-promo-bar:not(.is-promo-scrolled) .ps-scene__inner {
     top: 38%;
   }
   .ps-fx__veins { right: 50%; top: 38%; transform: translate(50%, -50%) rotate(14deg); width: 78vw; }
+}
+
+/* ==================== Mobile / Coarse Pointer & Weak-Device Fast Path ==================== */
+@media (pointer: coarse), (max-width: 768px) {
+  body.is-shop-exhibition .nav-capsule,
+  .shop-hud__bar,
+  .shop-rail,
+  .shop-empty-card {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: rgba(10, 12, 16, 0.84);
+  }
+  .ps-scene__artwork-wash,
+  .ps-scene__product-wrap--cutout .ps-scene__product-img {
+    filter: none;
+  }
+  .ps-scene__fx-layer { opacity: 0.82; }
+}
+
+.shop-exhibition.is-lite-fx .shop-hud__bar,
+.shop-exhibition.is-lite-fx .shop-rail,
+.shop-exhibition.is-lite-fx .shop-empty-card {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: rgba(10, 12, 16, 0.86);
+}
+.shop-exhibition.is-lite-fx .ps-scene__artwork-wash,
+.shop-exhibition.is-lite-fx .ps-scene__product-wrap--cutout .ps-scene__product-img {
+  filter: none;
 }
 
 /* ==================== Reduced Transparency / High Contrast ==================== */

@@ -126,6 +126,7 @@ async function renderRoute() {
   const query = parseQuery(window.location.search);
 
   document.body.classList.toggle('is-admin', pathname.startsWith('/admin'));
+  document.body.classList.toggle('is-shop-exhibition', pathname === '/shop');
   updateActiveNav(pathname);
 
   // Remove any leftover PDP sticky bar on route change

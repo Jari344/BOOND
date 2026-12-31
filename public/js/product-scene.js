@@ -284,19 +284,15 @@ function renderEnvironmentMotifs(env) {
     case 'railway':
       return `
         <div class="ps-fx ps-fx--railway" aria-hidden="true">
-          <div class="ps-fx__rail-shaft ps-fx__rail-shaft--a"></div>
-          <div class="ps-fx__rail-shaft ps-fx__rail-shaft--b"></div>
+          <div class="ps-fx__rail-shaft"></div>
           <div class="ps-fx__lamp-bokeh ps-fx__lamp-bokeh--1"></div>
           <div class="ps-fx__lamp-bokeh ps-fx__lamp-bokeh--2"></div>
-          <div class="ps-fx__lamp-bokeh ps-fx__lamp-bokeh--3"></div>
           <svg class="ps-fx__tracks" viewBox="0 0 1200 320" preserveAspectRatio="xMidYMax slice">
             <line x1="220" y1="320" x2="582" y2="28" stroke="currentColor" stroke-opacity="0.16" stroke-width="1.5"/>
             <line x1="980" y1="320" x2="618" y2="28" stroke="currentColor" stroke-opacity="0.16" stroke-width="1.5"/>
-            <line x1="340" y1="320" x2="594" y2="28" stroke="currentColor" stroke-opacity="0.08" stroke-width="1"/>
-            <line x1="860" y1="320" x2="606" y2="28" stroke="currentColor" stroke-opacity="0.08" stroke-width="1"/>
           </svg>
           <div class="ps-fx__motes">
-            <span></span><span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span>
           </div>
           <div class="ps-fx__ticket-ticks"></div>
         </div>
@@ -308,9 +304,8 @@ function renderEnvironmentMotifs(env) {
           <div class="ps-fx__caustic"></div>
           <div class="ps-fx__ripple ps-fx__ripple--1"></div>
           <div class="ps-fx__ripple ps-fx__ripple--2"></div>
-          <div class="ps-fx__ripple ps-fx__ripple--3"></div>
           <div class="ps-fx__bubbles">
-            <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span>
           </div>
         </div>
       `;
@@ -327,8 +322,6 @@ function renderEnvironmentMotifs(env) {
             <path d="M90 380V414H124" fill="none" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.26"/>
             <path d="M710 380V414H676" fill="none" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.26"/>
             <circle cx="400" cy="250" r="185" fill="none" stroke="currentColor" stroke-width="0.9" stroke-dasharray="4 10" stroke-opacity="0.18"/>
-            <line x1="26" y1="250" x2="72" y2="250" stroke="currentColor" stroke-width="1" stroke-opacity="0.22"/>
-            <line x1="728" y1="250" x2="774" y2="250" stroke="currentColor" stroke-width="1" stroke-opacity="0.22"/>
           </svg>
         </div>
       `;
@@ -336,17 +329,14 @@ function renderEnvironmentMotifs(env) {
     case 'botanical':
       return `
         <div class="ps-fx ps-fx--botanical" aria-hidden="true">
-          <div class="ps-fx__sunbeam ps-fx__sunbeam--a"></div>
-          <div class="ps-fx__sunbeam ps-fx__sunbeam--b"></div>
+          <div class="ps-fx__sunbeam"></div>
           <svg class="ps-fx__veins" viewBox="0 0 600 600" preserveAspectRatio="xMidYMid meet">
             <path d="M300 560 C295 410, 305 220, 310 40" fill="none" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.14"/>
             <path d="M302 440 C240 400, 170 360, 110 310" fill="none" stroke="currentColor" stroke-width="0.9" stroke-opacity="0.12"/>
             <path d="M303 370 C370 325, 435 280, 495 235" fill="none" stroke="currentColor" stroke-width="0.9" stroke-opacity="0.12"/>
-            <path d="M305 280 C245 235, 195 190, 145 140" fill="none" stroke="currentColor" stroke-width="0.8" stroke-opacity="0.1"/>
-            <path d="M307 205 C355 165, 405 125, 455 85" fill="none" stroke="currentColor" stroke-width="0.8" stroke-opacity="0.1"/>
           </svg>
           <div class="ps-fx__motes ps-fx__motes--dew">
-            <span></span><span></span><span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span>
           </div>
         </div>
       `;
@@ -430,8 +420,33 @@ function buildStockHtml(product) {
 }
 
 /**
+ * Hydrates deferred backdrop & product images for a scene on demand.
+ * Prevents stacked absolute-positioned scenes from eagerly downloading on initial load.
+ */
+export function hydrateSceneBackdrop(sceneEl) {
+  if (!sceneEl || sceneEl.dataset.mediaHydrated === '1') return;
+  sceneEl.dataset.mediaHydrated = '1';
+
+  const source = sceneEl.querySelector('source[data-srcset]');
+  if (source) {
+    source.srcset = source.dataset.srcset;
+    source.removeAttribute('data-srcset');
+  }
+  const bgImg = sceneEl.querySelector('img[data-bg-src]');
+  if (bgImg) {
+    bgImg.src = bgImg.dataset.bgSrc;
+    bgImg.removeAttribute('data-bg-src');
+  }
+  const prodImg = sceneEl.querySelector('img[data-product-src]');
+  if (prodImg) {
+    prodImg.src = prodImg.dataset.productSrc;
+    prodImg.removeAttribute('data-product-src');
+  }
+}
+
+/**
  * Renders a single full-bleed cinematic product scene.
- * Pure string template — zero side effects, fully escaped, safe for dynamic DB data.
+ * Only scene 0 loads immediately; scene 1 is preloaded after mount; scenes 2+ hydrate on scroll.
  */
 export function renderProductScene(product, { index = 0, total = 1, env = null } = {}) {
   const resolvedEnv = env || resolveProductEnvironment(product, index);
@@ -456,19 +471,23 @@ export function renderProductScene(product, { index = 0, total = 1, env = null }
     product.category_name || '',
   ].filter(Boolean);
 
-  const loadingAttr = index <= 1 ? 'eager' : 'lazy';
-  const priorityAttr = index === 0 ? 'fetchpriority="high"' : '';
+  // Only the first scene puts real src in initial HTML so browsers don't eagerly download all stacked worlds
+  const eager = index === 0;
+  const priorityAttr = eager ? 'fetchpriority="high"' : '';
 
   const bgMediaHtml = resolvedEnv.isCurated
     ? `
       <picture class="ps-scene__picture">
-        <source media="(max-width: 768px)" srcset="${escapeHtml(resolvedEnv.imageMobile)}" type="image/webp" />
+        <source
+          media="(max-width: 768px)"
+          ${eager ? `srcset="${escapeHtml(resolvedEnv.imageMobile)}"` : `data-srcset="${escapeHtml(resolvedEnv.imageMobile)}"`}
+          type="image/webp"
+        />
         <img
-          src="${escapeHtml(resolvedEnv.imageDesktop)}"
+          ${eager ? `src="${escapeHtml(resolvedEnv.imageDesktop)}"` : `data-bg-src="${escapeHtml(resolvedEnv.imageDesktop)}"`}
           alt=""
           class="ps-scene__bg-img"
           style="object-position:${escapeHtml(resolvedEnv.imagePosition)}"
-          loading="${loadingAttr}"
           decoding="async"
           ${priorityAttr}
         />
@@ -477,23 +496,24 @@ export function renderProductScene(product, { index = 0, total = 1, env = null }
     : `
       <div class="ps-scene__procedural-bg">
         ${resolvedEnv.artworkWash
-          ? `<img src="${escapeHtml(resolvedEnv.artworkWash)}" alt="" class="ps-scene__artwork-wash" loading="${loadingAttr}" decoding="async" />`
+          ? `<img ${eager ? `src="${escapeHtml(resolvedEnv.artworkWash)}"` : `data-bg-src="${escapeHtml(resolvedEnv.artworkWash)}"`} alt="" class="ps-scene__artwork-wash" decoding="async" />`
           : ''}
       </div>
     `;
 
   return `
     <article
-      class="ps-scene ps-scene--${escapeHtml(resolvedEnv.key)} ${resolvedEnv.isProcedural ? 'ps-scene--procedural' : ''} ${index === 0 ? 'is-live is-interactive' : ''}"
+      class="ps-scene ps-scene--${escapeHtml(resolvedEnv.key)} ${resolvedEnv.isProcedural ? 'ps-scene--procedural' : ''} ${eager ? 'is-live is-active is-interactive' : 'is-offscreen'}"
       data-scene-idx="${index}"
       data-scene-slug="${escapeHtml(product.slug)}"
       data-scene-name="${escapeHtml(product.name)}"
       data-scene-env="${escapeHtml(resolvedEnv.label)}"
       data-scene-accent="${escapeHtml(resolvedEnv.accent)}"
+      data-media-hydrated="${eager ? '1' : '0'}"
       data-base-tilt="${resolvedEnv.productTilt}"
       data-header-surface="dark"
       aria-label="${escapeHtml(product.name)}"
-      aria-hidden="${index === 0 ? 'false' : 'true'}"
+      aria-hidden="${eager ? 'false' : 'true'}"
       style="
         --scene-bg:${escapeHtml(resolvedEnv.bgBase)};
         --scene-accent:${escapeHtml(resolvedEnv.accent)};
@@ -582,10 +602,9 @@ export function renderProductScene(product, { index = 0, total = 1, env = null }
           >
             <div class="ps-scene__product-wrap ${isCutout ? 'ps-scene__product-wrap--cutout' : 'ps-scene__product-wrap--framed'}">
               <img
-                src="${escapeHtml(heroImg)}"
+                ${eager ? `src="${escapeHtml(heroImg)}"` : `data-product-src="${escapeHtml(heroImg)}"`}
                 alt="${escapeHtml(product.name)} — ${escapeHtml(product.shape_style || 'BOOND pocket paper soap')}"
                 class="ps-scene__product-img"
-                loading="${loadingAttr}"
                 decoding="async"
                 ${priorityAttr}
               />
