@@ -1,12 +1,12 @@
 {
   "functions": {
     "api/index.mjs": {
-      "includeFiles": "{public/index.html,public/googlea018352d330c3b67.html,server/**}"
+      "includeFiles": "{public/index.html,server/**}"
     }
   },
   "rewrites": [
     {
-      "source": "/((?!assets/|css/|js/|googlea018352d330c3b67\\.html).*)",
+      "source": "/((?!assets/|css/|js/).*)",
       "destination": "/api/index"
     }
   ]
